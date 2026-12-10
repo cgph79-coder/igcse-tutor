@@ -5,7 +5,9 @@
  *
  * Note: browsers may send the audio to their own speech service (Google in Chrome, Apple in
  * Safari) to turn it into text. Speech synthesis runs on the device.
- */
+*/
+
+import { prefs } from "./storage";
 
 // ---------------- text → something sensible to say ----------------
 
@@ -139,19 +141,122 @@ export function chunkForSpeech(text: string, max = 220): string[] {
 const synth: SpeechSynthesis | undefined = typeof window !== "undefined" ? window.speechSynthesis : undefined;
 export const canSpeak = Boolean(synth && typeof SpeechSynthesisUtterance !== "undefined");
 
+/** The bits of a speech voice we use (so the choosing logic can be tested without a browser). */
+export interface VoiceLike {
+  name: string;
+  lang: string;
+  voiceURI: string;
+  default?: boolean;
+}
+
+export interface VoiceOption {
+  id: string;
+  label: string;
+  /** Best guess at the most natural-sounding ones (higher is better). */
+  quality: number;
+}
+
+// Joke and very robotic voices that come with Apple devices; not offered.
+const NOVELTY =
+  /^(Albert|Bad News|Bahh|Bells|Boing|Bubbles|Cellos|Good News|Jester|Organ|Superstar|Trinoids|Whisper|Wobble|Zarvox|Junior|Ralph|Fred|Kathy|Eddy|Flo|Grandma|Grandpa|Reed|Rocko|Sandy|Shelley)\b/i;
+
+const ACCENTS: Record<string, string> = {
+  GB: "UK", US: "US", AU: "Australian", IE: "Irish", IN: "Indian", ZA: "South African", NZ: "New Zealand", CA: "Canadian", SG: "Singapore",
+};
+
+function accent(lang: string) {
+  const region = lang.split(/[-_]/)[1]?.toUpperCase() ?? "";
+  return ACCENTS[region] ?? (region || "English");
+}
+
+function quality(v: VoiceLike) {
+  return (/natural|neural|premium|enhanced|siri/i.test(v.name) ? 4 : 0) + (/google/i.test(v.name) ? 2 : 0) + (v.default ? 1 : 0);
+}
+
+/** English voices worth offering, UK first and the most natural-sounding first within each accent. */
+export function voiceOptions(voices: VoiceLike[]): VoiceOption[] {
+  const english = voices.filter((v) => /^en([-_]|$)/i.test(v.lang));
+  const real = english.filter((v) => !NOVELTY.test(v.name));
+  const pool = real.length ? real : english;
+  const seen = new Set<string>();
+  return pool
+    .filter((v) => (seen.has(v.voiceURI) ? false : (seen.add(v.voiceURI), true)))
+    .sort((a, b) => {
+      const uk = Number(/[-_]GB$/i.test(b.lang)) - Number(/[-_]GB$/i.test(a.lang));
+      if (uk) return uk;
+      const acc = accent(a.lang).localeCompare(accent(b.lang));
+      if (acc) return acc;
+      return quality(b) - quality(a) || a.name.localeCompare(b.name);
+    })
+    .map((v) => {
+      const name = v.name.replace(/\s*\((?:English|en)[^)]*\)\s*$/i, "").trim();
+      return { id: v.voiceURI, label: `${name} (${accent(v.lang)})${quality(v) >= 4 ? " ★" : ""}`, quality: quality(v) };
+    });
+}
+
+/** The voice to use: his choice if it's still on the device, otherwise the best UK one. */
+export function chooseVoice<T extends VoiceLike>(voices: T[], chosenId: string | null): T | null {
+  if (chosenId) {
+    const chosen = voices.find((v) => v.voiceURI === chosenId);
+    if (chosen) return chosen;
+  }
+  const best = voiceOptions(voices)[0];
+  if (!best) return null;
+  return voices.find((v) => v.voiceURI === best.id) ?? null;
+}
+
 let voice: SpeechSynthesisVoice | null = null;
+let voiceId: string | null = prefs.get("voice");
+let rate = Number(prefs.get("voiceRate")) || 1;
+const voiceListeners = new Set<() => void>();
+
 function pickVoice() {
   if (!synth) return;
-  const all = synth.getVoices();
-  const british = all.filter((v) => /^en[-_]GB/i.test(v.lang));
-  const pool = british.length ? british : all.filter((v) => /^en\b|^en[-_]/i.test(v.lang));
-  const score = (v: SpeechSynthesisVoice) =>
-    (/natural|neural|premium|enhanced/i.test(v.name) ? 4 : 0) + (/google/i.test(v.name) ? 2 : 0) + (v.default ? 1 : 0);
-  voice = pool.sort((a, b) => score(b) - score(a))[0] ?? null;
+  voice = chooseVoice(synth.getVoices(), voiceId);
+  for (const cb of voiceListeners) cb();
 }
 if (synth) {
   pickVoice();
   synth.addEventListener?.("voiceschanged", pickVoice);
+}
+
+/** The voices he can choose from right now (the list can arrive a moment after the page loads). */
+export function availableVoices(): VoiceOption[] {
+  return synth ? voiceOptions(synth.getVoices()) : [];
+}
+
+/** Run cb whenever the device's list of voices changes. Returns a function that stops it. */
+export function onVoicesChanged(cb: () => void): () => void {
+  voiceListeners.add(cb);
+  return () => voiceListeners.delete(cb);
+}
+
+/** Choose a voice by id; null goes back to picking automatically. Remembered on this device. */
+export function setVoice(id: string | null) {
+  voiceId = id;
+  prefs.set("voice", id);
+  pickVoice();
+}
+
+export const RATES = [
+  { value: 0.85, label: "Slower" },
+  { value: 1, label: "Normal" },
+  { value: 1.15, label: "Faster" },
+] as const;
+
+export function currentRate() {
+  return rate;
+}
+
+export function setRate(r: number) {
+  rate = r;
+  prefs.set("voiceRate", String(r));
+}
+
+/** Say a short sample in the current voice and speed. */
+export function testVoice() {
+  primeSpeech();
+  startSpeaking().finish("Hi! This is how I'll sound when I read out my replies. Now you explain something to me.");
 }
 
 let primed = false;
@@ -210,7 +315,7 @@ export class ReplySpeaker {
       const u = new SpeechSynthesisUtterance(chunk);
       u.lang = voice?.lang ?? "en-GB";
       if (voice) u.voice = voice;
-      u.rate = 1;
+      u.rate = rate;
       const done = () => {
         if (this.stopped) return;
         this.pending = Math.max(0, this.pending - 1);

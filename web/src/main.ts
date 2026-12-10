@@ -11,7 +11,10 @@ import { installCard, registerServiceWorker } from "./install";
 import { flushFocus, queueFocus, startFocusSync } from "./focus-sync";
 import { feedbackButton } from "./feedback";
 import { ACCEPT, MAX_PHOTOS, onAttachmentWarning, readAttachment, type Attachment } from "./attachments";
-import { canListen, canSpeak, isSpeaking, Listener, primeSpeech, startSpeaking, stopSpeaking, type ReplySpeaker } from "./speech";
+import {
+  availableVoices, canListen, canSpeak, currentRate, isSpeaking, Listener, onVoicesChanged, primeSpeech, RATES,
+  setRate, setVoice, startSpeaking, stopSpeaking, testVoice, type ReplySpeaker,
+} from "./speech";
 
 type Mode = "learn" | "practise" | "mark" | "quiz" | "explain";
 const MODES: { id: Mode; label: string }[] = [
@@ -510,6 +513,7 @@ function voiceBar() {
     });
     return b;
   };
+  const wrap = el("div", {}, bar);
   if (canSpeak) {
     bar.append(toggle("🔊 Read replies aloud", speakOn, (v) => {
       prefs.set(speakKey(), v ? "1" : "0");
@@ -518,9 +522,70 @@ function voiceBar() {
   }
   if (canListen) {
     bar.append(toggle("🎙 Hands-free", handsFreeOn, (v) => prefs.set("handsFree", v ? "1" : "0")));
-    bar.append(el("span", { class: "voice-hint" }, "Hands-free: I listen after each reply and send when you pause."));
   }
-  return bar;
+  if (canSpeak) {
+    let panel: HTMLElement | null = null;
+    const voiceBtn = el("button", { type: "button", class: "voice-toggle", "aria-expanded": "false" }, "⚙ Voice");
+    voiceBtn.addEventListener("click", () => {
+      primeSpeech();
+      if (panel) {
+        panel.remove();
+        panel = null;
+      } else {
+        panel = el("div", { class: "voice-panel" }, voiceSettings());
+        wrap.append(panel);
+      }
+      voiceBtn.setAttribute("aria-expanded", String(Boolean(panel)));
+    });
+    bar.append(voiceBtn);
+  }
+  if (canListen) bar.append(el("span", { class: "voice-hint" }, "Hands-free: I listen after each reply and send when you pause."));
+  return wrap;
+}
+
+/** Choose the reading voice and speed, with a Test button. Used in Explain it and on the Progress page. */
+function voiceSettings(full = false) {
+  const box = el("div", { class: "voice-settings" });
+  const select = el("select", { "aria-label": "Voice" }) as HTMLSelectElement;
+  const fill = () => {
+    const voices = availableVoices();
+    const chosen = prefs.get("voice");
+    select.replaceChildren(el("option", { value: "" }, voices.length ? "Automatic (best UK voice)" : "Loading voices…"));
+    for (const v of voices) select.append(el("option", { value: v.id }, v.label));
+    select.value = chosen && voices.some((v) => v.id === chosen) ? chosen : "";
+  };
+  fill();
+  // Voices can arrive after the page loads; keep the list fresh while it's on screen.
+  const stop = onVoicesChanged(() => (box.isConnected ? fill() : stop()));
+  select.addEventListener("change", () => {
+    setVoice(select.value || null);
+    testVoice();
+  });
+
+  const speed = el("div", { class: "segmented", role: "group", "aria-labelledby": "speed-label" });
+  for (const r of RATES) {
+    const b = el("button", { type: "button", "aria-pressed": String(currentRate() === r.value) }, r.label);
+    b.addEventListener("click", () => {
+      setRate(r.value);
+      for (const x of speed.children) x.setAttribute("aria-pressed", String(x === b));
+      testVoice();
+    });
+    speed.append(b);
+  }
+  const test = el("button", { type: "button", class: "icon-btn" }, "▶ Test");
+  test.addEventListener("click", () => testVoice());
+
+  box.append(
+    el("label", { class: "field" }, "Voice", select),
+    // A div, not a label: a label would pass taps on "Speed" to the first button.
+    el("div", { class: "field" }, el("span", { id: "speed-label" }, "Speed"), speed),
+    test,
+    full ? el("p", { class: "voice-hint" },
+      "★ = usually the most natural. For better voices, download an Enhanced or Premium English voice in your device's settings " +
+      "(iPhone/iPad: Settings → Accessibility → Spoken Content → Voices; Mac: System Settings → Accessibility → Spoken Content → System voice → Manage Voices), " +
+      "then reload this page.") : el("p", { class: "voice-hint" }, "★ = usually the most natural. More voices: see Progress."),
+  );
+  return box;
 }
 
 let trayEl: HTMLElement;
@@ -852,6 +917,11 @@ async function renderProgress(panel: HTMLElement) {
           (last ? ` · latest score ${last.got}/${last.max}` : ""),
       ),
     ));
+  }
+
+  if (canSpeak) {
+    panel.append(el("h2", { style: "margin-top:24px" }, "Reading voice"));
+    panel.append(el("div", { class: "card" }, voiceSettings(true)));
   }
 
   panel.append(el("div", { class: "card feedback-card", style: "margin-top:24px" },

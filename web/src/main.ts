@@ -582,7 +582,8 @@ function voiceSettings(full = false) {
     full ? el("p", { class: "voice-hint" },
       "★ = usually the most natural. For better voices, download an Enhanced or Premium English voice in your device's settings " +
       "(iPhone/iPad: Settings → Accessibility → Spoken Content → Voices; Mac: System Settings → Accessibility → Spoken Content → System voice → Manage Voices), " +
-      "then reload this page.") : el("p", { class: "voice-hint" }, "★ = usually the most natural. More voices: see Progress."),
+      "then fully close and reopen the browser or app. On a Mac, use Safari: Chrome can't use downloaded voices. " +
+      "Microsoft Edge also has free, natural-sounding voices.") : el("p", { class: "voice-hint" }, "★ = usually the most natural. More voices: see Progress."),
   );
   return box;
 }

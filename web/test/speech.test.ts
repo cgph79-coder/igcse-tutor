@@ -76,4 +76,20 @@ describe("voice choice", () => {
     expect(chooseVoice(voices, null)?.name).toBe("Serena (Premium)");
     expect(chooseVoice([v("Thomas", "fr-FR")], null)).toBeNull();
   });
+
+  it("spots downloaded Apple voices by their id and tidies Edge voice names", () => {
+    const mac = [
+      { name: "Daniel", lang: "en-GB", voiceURI: "com.apple.voice.compact.en-GB.Daniel" },
+      { name: "Daniel", lang: "en-GB", voiceURI: "com.apple.voice.enhanced.en-GB.Daniel" },
+      { name: "Jamie", lang: "en-GB", voiceURI: "com.apple.voice.premium.en-GB.Malcolm" },
+      { name: "Microsoft Sonia Online (Natural) - English (United Kingdom)", lang: "en-GB", voiceURI: "sonia" },
+    ];
+    expect(voiceOptions(mac).map((o) => o.label)).toEqual([
+      "Jamie (Premium) (UK) ★",
+      "Sonia (Natural) (UK) ★",
+      "Daniel (Enhanced) (UK) ★",
+      "Daniel (UK)",
+    ]);
+    expect(chooseVoice(mac, null)?.name).toBe("Jamie");
+  });
 });

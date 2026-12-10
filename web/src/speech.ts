@@ -169,8 +169,33 @@ function accent(lang: string) {
   return ACCENTS[region] ?? (region || "English");
 }
 
+/** Apple marks a downloaded voice's quality in its id, e.g. com.apple.voice.premium.en-GB.Malcolm, not always in its name. */
+function appleTier(v: VoiceLike): "Premium" | "Enhanced" | null {
+  if (/\.premium\./i.test(v.voiceURI) || /premium/i.test(v.name)) return "Premium";
+  if (/\.enhanced\./i.test(v.voiceURI) || /enhanced/i.test(v.name)) return "Enhanced";
+  return null;
+}
+
 function quality(v: VoiceLike) {
-  return (/natural|neural|premium|enhanced|siri/i.test(v.name) ? 4 : 0) + (/google/i.test(v.name) ? 2 : 0) + (v.default ? 1 : 0);
+  const tier = appleTier(v);
+  return (
+    (tier === "Premium" || /natural|neural/i.test(v.name) ? 5 : tier === "Enhanced" ? 4 : 0) +
+    (/google/i.test(v.name) ? 2 : 0) +
+    (v.default ? 1 : 0)
+  );
+}
+
+/** A short, readable name: "Microsoft Sonia Online (Natural) - English (United Kingdom)" → "Sonia (Natural)". */
+function shortName(v: VoiceLike) {
+  let name = v.name
+    .replace(/\s+-\s+English.*$/i, "")
+    .replace(/\s*\((?:English|en)[^)]*\)\s*$/i, "")
+    .replace(/^Microsoft\s+/i, "")
+    .replace(/\s+Online\b/i, "")
+    .trim();
+  const tier = appleTier(v);
+  if (tier && !name.toLowerCase().includes(tier.toLowerCase())) name += ` (${tier})`;
+  return name;
 }
 
 /** English voices worth offering, UK first and the most natural-sounding first within each accent. */
@@ -189,8 +214,7 @@ export function voiceOptions(voices: VoiceLike[]): VoiceOption[] {
       return quality(b) - quality(a) || a.name.localeCompare(b.name);
     })
     .map((v) => {
-      const name = v.name.replace(/\s*\((?:English|en)[^)]*\)\s*$/i, "").trim();
-      return { id: v.voiceURI, label: `${name} (${accent(v.lang)})${quality(v) >= 4 ? " ★" : ""}`, quality: quality(v) };
+      return { id: v.voiceURI, label: `${shortName(v)} (${accent(v.lang)})${quality(v) >= 4 ? " ★" : ""}`, quality: quality(v) };
     });
 }
 

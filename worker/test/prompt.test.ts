@@ -60,6 +60,8 @@ describe("tutor prompt", () => {
     const p = buildSystemPrompt({ ...setup("0973", "c-stoichiometry"), tier: "Extended", mode: "explain" });
     expect(p).toContain("EXPLAIN IT mode");
     expect(p).toContain("speech-to-text");
+    expect(p).toContain("WHEN HE DOESN'T UNDERSTAND");
+    expect(p).toContain("explain it back");
     expect(p).toContain("[[SCORE:");
     expect(p).toContain("0800 1111");
   });

@@ -10,6 +10,14 @@ export function el(tag: string, attrs: Record<string, string> = {}, ...children:
   return node;
 }
 
+/**
+ * A caption above a row of buttons. Deliberately a <div>, not a <label>: a label passes taps
+ * on its text to the first button inside it, which would quietly change the setting.
+ */
+export function groupField(caption: string, group: HTMLElement): HTMLElement {
+  return el("div", { class: "field" }, el("span", {}, caption), group);
+}
+
 export type Theme = "system" | "light" | "dark";
 
 export function applyTheme(theme: Theme) {

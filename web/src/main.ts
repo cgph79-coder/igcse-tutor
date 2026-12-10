@@ -4,7 +4,7 @@ import { SYLLABUSES, findSyllabus, findTopic, type Syllabus } from "../../syllab
 import { ApiError, loginAs, streamChat, type ChatMessage } from "./api";
 import { extractScore, renderMarkdown } from "./render";
 import { LocalProgressStore, prefs, type ProgressStore } from "./storage";
-import { applyTheme, el, initTheme, nextTheme } from "./ui";
+import { applyTheme, el, groupField, initTheme, nextTheme } from "./ui";
 import { startUpdateCheck } from "./update-check";
 import { formatDuration, initPomodoro, timerBar, timerButton } from "./pomodoro";
 import { installCard, registerServiceWorker } from "./install";
@@ -344,7 +344,7 @@ function setupView() {
       });
       seg.append(b);
     }
-    wrap.append(el("label", { class: "field" }, "Tier (Extended is needed for the top grades)", seg));
+    wrap.append(groupField("Tier (Extended is needed for the top grades)", seg));
   }
 
   // Mode
@@ -357,7 +357,7 @@ function setupView() {
     });
     modes.append(b);
   }
-  wrap.append(el("label", { class: "field" }, "Mode", modes));
+  wrap.append(groupField("Mode", modes));
 
   if (state.mode === "practise") {
     const diff = el("select", { "aria-label": "Difficulty" }) as HTMLSelectElement;
@@ -562,7 +562,7 @@ function voiceSettings(full = false) {
     testVoice();
   });
 
-  const speed = el("div", { class: "segmented", role: "group", "aria-labelledby": "speed-label" });
+  const speed = el("div", { class: "segmented", role: "group", "aria-label": "Speed" });
   for (const r of RATES) {
     const b = el("button", { type: "button", "aria-pressed": String(currentRate() === r.value) }, r.label);
     b.addEventListener("click", () => {
@@ -577,8 +577,7 @@ function voiceSettings(full = false) {
 
   box.append(
     el("label", { class: "field" }, "Voice", select),
-    // A div, not a label: a label would pass taps on "Speed" to the first button.
-    el("div", { class: "field" }, el("span", { id: "speed-label" }, "Speed"), speed),
+    groupField("Speed", speed),
     test,
     full ? el("p", { class: "voice-hint" },
       "★ = usually the most natural. For better voices, download an Enhanced or Premium English voice in your device's settings " +

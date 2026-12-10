@@ -1,7 +1,7 @@
 import "katex/dist/katex.min.css";
 import "./styles.css";
 import { SYLLABUSES, findSyllabus, findTopic, type Syllabus } from "../../syllabus/index";
-import { ApiError, loginAs, streamChat, type ChatMessage } from "./api";
+import { ApiError, loginAs, streamChat, transcribeAudio, transcribeStatus, type ChatMessage } from "./api";
 import { extractScore, renderMarkdown } from "./render";
 import { LocalProgressStore, prefs, type ProgressStore } from "./storage";
 import { applyTheme, el, groupField, initTheme, nextTheme } from "./ui";
@@ -15,6 +15,7 @@ import {
   availableVoices, canListen, canSpeak, currentRate, isSpeaking, Listener, onVoicesChanged, primeSpeech, RATES,
   setRate, setVoice, startSpeaking, stopSpeaking, testVoice, type ReplySpeaker,
 } from "./speech";
+import { canRecord, closeMic, VoiceRecorder } from "./recorder";
 
 type Mode = "learn" | "practise" | "mark" | "quiz" | "explain";
 const MODES: { id: Mode; label: string }[] = [
@@ -91,60 +92,183 @@ function speakOn() {
   return v === null ? state.mode === "explain" : v === "1";
 }
 function handsFreeOn() {
-  return canListen && state.mode === "explain" && (prefs.get("handsFree") ?? "1") === "1";
+  return canTalk() && state.mode === "explain" && (prefs.get("handsFree") ?? "1") === "1";
 }
 
-let listener: Listener | null = null;
+/** Whatever is listening right now: a recording for server speech-to-text, or the browser's recogniser. */
+let listener: { stop(): void; abort(): void } | null = null;
 let micBtn: HTMLButtonElement | null = null;
+let statusEl: HTMLElement | null = null;
+let transcribing = false;
+
+/**
+ * Server speech-to-text (Groq Whisper via the Worker): more accurate, and works on every device.
+ * null = not known yet. If it isn't set up, the browser's own speech recognition is used instead.
+ */
+let serverStt: boolean | null = null;
+const useServerStt = () => serverStt === true && canRecord;
+/** Can he talk at all on this device? (Shown optimistically until the Worker has answered.) */
+const canTalk = () => useServerStt() || canListen || (serverStt === null && canRecord);
+
+async function checkServerStt() {
+  if (!state.token) return;
+  const before = canTalk();
+  serverStt = await transcribeStatus(state.token);
+  // Show or hide the mic if that changed, unless he's in the middle of something.
+  if (canTalk() !== before && state.view === "chat" && !state.busy && !listener && !(textarea?.value ?? "").trim()) render();
+}
 
 function stopVoice() {
   listener?.abort();
   listener = null;
   stopSpeaking();
+  setStatus(null);
   updateMic();
+}
+
+/** "Listening…", "Thinking…" and so on, above the message box, so he knows what's happening. */
+function setStatus(text: string | null, kind = "") {
+  if (!statusEl) return;
+  statusEl.className = `voice-status ${kind}`;
+  statusEl.classList.toggle("hidden", !text);
+  statusEl.replaceChildren();
+  if (!text) return;
+  if (kind === "listening") statusEl.append(el("span", { class: "level" }, el("span", {})));
+  statusEl.append(el("span", {}, text));
+}
+
+function setLevel(level: number) {
+  const bar = statusEl?.querySelector<HTMLElement>(".level > span");
+  if (bar) bar.style.transform = `scaleX(${Math.max(0.04, level)})`;
 }
 
 function updateMic() {
   if (!micBtn) return;
   const on = Boolean(listener);
   micBtn.classList.toggle("listening", on);
-  micBtn.textContent = on ? "■" : "🎤";
-  micBtn.setAttribute("aria-label", on ? "Stop listening" : "Talk instead of typing");
-  micBtn.title = on ? "Stop listening" : "Talk instead of typing";
+  micBtn.disabled = transcribing;
+  micBtn.textContent = transcribing ? "…" : on ? "✓" : "🎤";
+  const label = on ? "Done: send what I said" : "Talk instead of typing";
+  micBtn.setAttribute("aria-label", label);
+  micBtn.title = label;
   if (textarea) textarea.placeholder = on ? "Listening…" : composerPlaceholder();
 }
 
+/** What to do with what he said: send it straight away (hands-free) or put it in the box to check. */
+function useSpoken(before: string, text: string, auto: boolean) {
+  const all = [before, text].filter(Boolean).join(" ").trim();
+  if (!text) return;
+  if (auto && !state.busy) {
+    textarea.value = "";
+    autosize();
+    send(all);
+  } else {
+    textarea.value = all;
+    autosize();
+    textarea.focus();
+  }
+}
+
 function startListening() {
-  if (!canListen || listener || !textarea?.isConnected) return;
+  if (listener || transcribing || !textarea?.isConnected || !canTalk()) return;
   stopSpeaking(); // don't let it hear itself
+  if (useServerStt() || (serverStt === null && canRecord && !canListen)) return void startRecording();
+  if (!canListen) return addNotice("Talking isn't set up yet. Type your answer, or use the microphone on your keyboard.");
   const before = textarea.value.trim();
   const auto = handsFreeOn();
   listener = new Listener({
-    silenceMs: auto ? 3000 : 8000,
+    silenceMs: auto ? 2500 : 8000,
     onText(text) {
       textarea.value = before ? `${before} ${text}` : text;
       autosize();
     },
     onEnd(text, problem) {
       listener = null;
+      setStatus(null);
       updateMic();
       if (problem) addNotice(problem);
-      const all = textarea.value.trim();
-      if (auto && text && all && !state.busy) {
-        textarea.value = "";
-        autosize();
-        send(all);
-      } else if (text) {
-        textarea.focus();
+      textarea.value = before;
+      useSpoken(before, text, auto);
+    },
+  });
+  setStatus(auto ? "Listening… I'll send when you pause" : "Listening… tap ✓ when you've finished", "listening");
+  updateMic();
+}
+
+/** Record one answer and turn it into text on the server. */
+async function startRecording() {
+  const token = state.token;
+  const s = syllabus();
+  const topic = findTopic(s, state.topicId)?.topic;
+  if (!token || !topic) return;
+  const before = textarea.value.trim();
+  const auto = handsFreeOn();
+  let aborted = false;
+  const rec = new VoiceRecorder({
+    // Hands-free sends after a short pause; otherwise he taps ✓ (or it stops after a long pause).
+    silenceMs: auto ? 1400 : 4000,
+    noSpeechMs: auto ? 12000 : 15000,
+    maxMs: 120000,
+    onLevel: setLevel,
+    onSpeechStart: () => setStatus(auto ? "Listening… I'll send when you pause" : "Listening… tap ✓ when you've finished", "listening"),
+    async onDone(audio) {
+      listener = null;
+      if (aborted) return updateMic();
+      if (!audio) {
+        setStatus(null);
+        updateMic();
+        if (auto) addNotice("I didn't hear anything. Tap 🎤 when you're ready.");
+        return;
+      }
+      transcribing = true;
+      setStatus("Got it, turning that into text…", "working");
+      updateMic();
+      try {
+        const text = await transcribeAudio(token, audio, s.code, topic.id);
+        transcribing = false;
+        setStatus(null);
+        updateMic();
+        if (!text) return addNotice("Sorry, I couldn't make that out. Tap 🎤 and try again.");
+        useSpoken(before, text, auto);
+      } catch (ex) {
+        transcribing = false;
+        setStatus(null);
+        updateMic();
+        if (ex instanceof ApiError && ex.status === 401) return logOut();
+        if (ex instanceof ApiError && ex.status === 501) serverStt = false; // fall back to the browser's own next time
+        addNotice(ex instanceof ApiError && ex.kind === "limit" ? ex.message : ex instanceof Error ? ex.message : "Couldn't turn that into text.");
       }
     },
   });
+  listener = {
+    stop: () => rec.stop(),
+    abort: () => {
+      aborted = true;
+      rec.cancel();
+    },
+  };
+  setStatus("Listening…", "listening");
   updateMic();
+  try {
+    await rec.start();
+  } catch (ex) {
+    listener = null;
+    setStatus(null);
+    updateMic();
+    const name = ex instanceof DOMException ? ex.name : "";
+    addNotice(
+      name === "NotAllowedError"
+        ? "The microphone is blocked. Allow microphone access for this site in your settings (on iPhone: Settings → Apps → Safari → Microphone), then try again."
+        : name === "NotFoundError"
+          ? "No microphone was found."
+          : "Couldn't start the microphone. Tap 🎤 to try again.",
+    );
+  }
 }
 
 function composerPlaceholder() {
   if (state.mode === "mark") return "Type, or tap 📎 for a photo…";
-  if (state.mode === "explain") return canListen ? "Talk (🎤) or type…" : "Type your explanation…";
+  if (state.mode === "explain") return canTalk() ? "Talk (🎤) or type…" : "Type your explanation…";
   return "Type your answer or question…";
 }
 
@@ -200,6 +324,7 @@ let teardownView: (() => void) | null = null;
 
 function render() {
   stopVoice();
+  if (state.view !== "chat" || !state.token) closeMic();
   teardownView?.();
   teardownView = null;
   root.replaceChildren(state.token ? appView() : loginView());
@@ -232,6 +357,7 @@ function loginView() {
       state.token = who.token;
       prefs.set("token", state.token);
       render();
+      void checkServerStt();
       void flushFocus(state.token);
     } catch (ex) {
       err.textContent = ex instanceof Error ? ex.message : "Couldn't log in.";
@@ -412,8 +538,9 @@ function emptyState() {
   };
   const hint: Record<Mode, string> = {
     learn: "I'll explain step by step and check you've got it.",
-    explain: canListen
-      ? "You're the one explaining. I'll ask you to explain an idea out loud, like in class, then ask follow-up questions and give you feedback. Stuck? Say \"I don't get it\" or tap 🤔 and I'll teach it first. Tap 🎤 to talk; my replies are read aloud and shown here. (Your phone's speech service turns your voice into text.)"
+    explain: canTalk()
+      ? "You're the one explaining. I'll ask you to explain an idea out loud, like in class, then ask follow-up questions and give you feedback. Stuck? Say \"I don't get it\" or tap 🤔 and I'll teach it first. Tap 🎤 to talk; my replies are read aloud and shown here. " +
+        (useServerStt() || !canListen ? "(Your recording is turned into text and then deleted.)" : "(Your phone's speech service turns your voice into text.)")
       : "You're the one explaining. I'll ask you to explain an idea, like in class, then ask follow-up questions and give you feedback. Stuck? Tap 🤔 and I'll teach it first. (Talking isn't supported in this browser, so type your answers. Try Chrome or Safari to talk.)",
     practise: "I'll set an original exam-style question, then mark your answer.",
     mark: "Paste or photograph the question (with marks, e.g. [4]) and your answer, and I'll mark it like an examiner. Tap 📎 to add a photo or file.",
@@ -429,7 +556,7 @@ function emptyState() {
         textarea.value = "I'd like to explain ";
         autosize();
         textarea.focus();
-        if (canListen) startListening();
+        if (canTalk()) startListening();
         return;
       }
       send(t);
@@ -520,7 +647,7 @@ function voiceBar() {
       if (!v) stopSpeaking();
     }));
   }
-  if (canListen) {
+  if (canTalk()) {
     bar.append(toggle("🎙 Hands-free", handsFreeOn, (v) => prefs.set("handsFree", v ? "1" : "0")));
   }
   if (canSpeak) {
@@ -539,7 +666,7 @@ function voiceBar() {
     });
     bar.append(voiceBtn);
   }
-  if (canListen) bar.append(el("span", { class: "voice-hint" }, "Hands-free: I listen after each reply and send when you pause."));
+  if (canTalk()) bar.append(el("span", { class: "voice-hint" }, "Hands-free: I listen after each reply and send when you pause."));
   return wrap;
 }
 
@@ -649,7 +776,7 @@ function composerView() {
   trayEl = el("div", { class: "tray hidden" });
   renderTray();
   micBtn = null;
-  if (canListen) {
+  if (canTalk()) {
     micBtn = el("button", { type: "button", class: "attach-btn mic-btn" }) as HTMLButtonElement;
     micBtn.addEventListener("click", () => {
       primeSpeech();
@@ -682,7 +809,8 @@ function composerView() {
     autosize();
     send(text, attachments);
   });
-  return el("div", { class: "composer-wrap" }, voiceBar(), trayEl, row);
+  statusEl = el("div", { class: "voice-status hidden", role: "status", "aria-live": "polite" });
+  return el("div", { class: "composer-wrap" }, voiceBar(), statusEl, trayEl, row);
 }
 
 /** Only the most recent photos are re-sent; older ones are dropped to keep uploads small. */
@@ -711,8 +839,12 @@ async function send(text: string, attachments: Attachment[] = []) {
   stopSpeaking();
   // When it has finished reading the reply, listen for his answer (hands-free). Deferred so "busy" is cleared first.
   const speaker: ReplySpeaker | null = speakOn() ? startSpeaking(() => setTimeout(() => {
+    setStatus(null);
     if (handsFreeOn() && !state.busy && state.view === "chat") startListening();
   }, 0)) : null;
+  const voiceTurn = state.mode === "explain";
+  if (voiceTurn) setStatus("Thinking…", "working");
+  let started = false;
   if (state.setupOpen && state.messages.length === 0) state.setupOpen = false; // give the chat room on phones
   document.querySelector(".setup")?.replaceWith(setupView());
 
@@ -756,6 +888,10 @@ async function send(text: string, attachments: Attachment[] = []) {
       (delta) => {
         reply.content += delta;
         speaker?.feed(reply.content);
+        if (!started) {
+          started = true;
+          if (voiceTurn) setStatus(speaker ? "Speaking… tap 🎤 to answer" : null, "speaking");
+        }
         if (!pending) {
           pending = true;
           requestAnimationFrame(() => {
@@ -772,7 +908,10 @@ async function send(text: string, attachments: Attachment[] = []) {
     state.messages.push(reply);
     saveConversation();
     if (speaker) speaker.finish(reply.content);
-    else if (handsFreeOn()) setTimeout(startListening, 0); // after busy is cleared below
+    else {
+      setStatus(null);
+      if (handsFreeOn()) setTimeout(startListening, 0); // after busy is cleared below
+    }
     if (result.truncated) {
       const btn = el("button", { type: "button", class: "continue-btn" }, "Continue ▸");
       const note = el("div", { class: "msg notice", role: "status" }, "That reply was long, so it stopped early. ", btn);
@@ -793,6 +932,7 @@ async function send(text: string, attachments: Attachment[] = []) {
     }
   } catch (ex) {
     speaker?.stop();
+    setStatus(null);
     bubble.remove();
     state.messages.pop(); // let him resend
     saveConversation();
@@ -975,6 +1115,14 @@ initPomodoro({
 });
 startFocusSync(() => state.token);
 render();
+void checkServerStt();
+// Let go of the microphone when the app goes into the background.
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") {
+    stopVoice();
+    closeMic();
+  }
+});
 startUpdateCheck(
   () => !state.busy && !listener && state.messages.length === 0 && state.attachments.length === 0 && !(textarea?.value ?? "").trim(),
   () => {

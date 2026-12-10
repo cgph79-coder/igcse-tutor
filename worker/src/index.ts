@@ -11,6 +11,8 @@
  *   POST /api/exam/mark             { runId, answers } → { results, got, max }
  *   POST /api/focus                 { blocks: [{ at, minutes, code }] } → { saved } (study timer)
  *   POST /api/feedback              { area, text, context? } → { ok } (in-app feedback)
+ *   GET  /api/transcribe            → { enabled } (is server speech-to-text set up?)
+ *   POST /api/transcribe?code=…&topicId=…  audio body → { text } (voice answers; audio never stored)
  *   GET  /api/usage                 today's usage for the student
  *   POST /api/parent/login          { password }  → { token }   (parent)
  *   GET  /api/parent/sessions       list session logs
@@ -68,6 +70,8 @@ import {
   type McqQuestion,
 } from "./quiz";
 import { findSyllabus, findTopic } from "../../syllabus/index";
+import { AUDIO_TYPES, baseType, MAX_AUDIO_BYTES, MIN_AUDIO_BYTES, transcribe, vocabularyPrompt } from "./transcribe";
+import { ukDay } from "./ratelimit";
 
 const STUDENT_ID = "student"; // single user for now; becomes a real user id with accounts
 /**
@@ -145,6 +149,7 @@ async function handleLogin(request: Request, env: Env, role: Role): Promise<Resp
 }
 
 async function handleChat(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  const started = Date.now();
   const user = await requireRole(request, env, "student");
   if (!user) return json(request, env, { error: "Please log in again." }, 401);
 
@@ -280,11 +285,16 @@ async function handleChat(request: Request, env: Env, ctx: ExecutionContext): Pr
     (async () => {
       let result;
       try {
-        result = await readOpenAiStream(upstream.body!, (text) => write({ type: "delta", text }));
+        let firstMs: number | undefined;
+        result = await readOpenAiStream(upstream.body!, (text) => {
+          firstMs ??= Date.now() - started;
+          return write({ type: "delta", text });
+        });
         // Diagnostics only — never message content.
         console.log(
           `llm model=${target.model} finish=${result.finishReason ?? "?"} prompt=${result.promptTokens ?? "?"} ` +
-            `completion=${result.completionTokens ?? "?"} reasoning=${result.reasoningTokens ?? 0} chars=${result.text.length}` +
+            `completion=${result.completionTokens ?? "?"} reasoning=${result.reasoningTokens ?? 0} chars=${result.text.length} ` +
+            `mode=${mode} first_ms=${firstMs ?? "?"} total_ms=${Date.now() - started}` +
             (result.error ? ` error=${result.error.slice(0, 120)}` : ""),
         );
         if (!result.text.trim()) {
@@ -560,6 +570,53 @@ async function handleParentFeedbackDone(request: Request, env: Env): Promise<Res
   return ok ? json(request, env, { ok: true }) : json(request, env, { error: "Bad id." }, 400);
 }
 
+// ---------- speech-to-text ----------
+
+const STT_LIMIT_MESSAGE = "You've used today's voice allowance. You can still type, or use the microphone on your keyboard.";
+
+async function handleTranscribeStatus(request: Request, env: Env): Promise<Response> {
+  const user = await requireRole(request, env, "student");
+  if (!user) return json(request, env, { error: "Please log in again." }, 401);
+  return json(request, env, { enabled: Boolean(env.STT_API_KEY) });
+}
+
+async function handleTranscribe(request: Request, env: Env, url: URL): Promise<Response> {
+  const started = Date.now();
+  const user = await requireRole(request, env, "student");
+  if (!user) return json(request, env, { error: "Please log in again." }, 401);
+  if (!env.STT_API_KEY) return json(request, env, { error: "Voice isn't set up on the server." }, 501);
+
+  const countKey = `stt:${user.sub}:${ukDay()}`;
+  const used = Number((await env.TUTOR_KV.get(countKey)) ?? 0) || 0;
+  if (used >= num(env.DAILY_TRANSCRIBE_LIMIT, 400)) return json(request, env, { error: "limit", message: STT_LIMIT_MESSAGE }, 429);
+
+  const type = baseType(request.headers.get("Content-Type"));
+  const syllabus = findSyllabus(url.searchParams.get("code") ?? "");
+  const found = syllabus && findTopic(syllabus, url.searchParams.get("topicId") ?? "");
+  if (!AUDIO_TYPES.includes(type) || !syllabus || !found) return json(request, env, { error: "Bad request." }, 400);
+  const declared = Number(request.headers.get("Content-Length") ?? 0);
+  if (declared > MAX_AUDIO_BYTES) return json(request, env, { error: "That recording was too long. Try a shorter answer." }, 413);
+  const audio = await request.arrayBuffer();
+  if (audio.byteLength > MAX_AUDIO_BYTES) return json(request, env, { error: "That recording was too long. Try a shorter answer." }, 413);
+  if (audio.byteLength < MIN_AUDIO_BYTES) return json(request, env, { text: "" });
+
+  await env.TUTOR_KV.put(countKey, String(used + 1), { expirationTtl: 60 * 60 * 48 });
+  const target = {
+    baseUrl: env.STT_BASE_URL || "https://api.groq.com/openai/v1",
+    model: env.STT_MODEL || "whisper-large-v3-turbo",
+    apiKey: env.STT_API_KEY,
+  };
+  try {
+    const text = await transcribe(target, audio, type, vocabularyPrompt(syllabus, found.topic));
+    // Diagnostics only: never the audio or the words.
+    console.log(`stt model=${target.model} type=${type} bytes=${audio.byteLength} ms=${Date.now() - started} chars=${text.length}`);
+    return json(request, env, { text });
+  } catch (err) {
+    console.log(`stt error model=${target.model} ms=${Date.now() - started} ${err instanceof Error ? err.message : "unknown"}`);
+    return json(request, env, { error: "Couldn't turn that into text. Please try again, or type it." }, 502);
+  }
+}
+
 async function handleUsage(request: Request, env: Env): Promise<Response> {
   const user = await requireRole(request, env, "student");
   if (!user) return json(request, env, { error: "Please log in again." }, 401);
@@ -636,6 +693,10 @@ export default {
           return await handleParentFeedbackDone(request, env);
         case "POST /api/focus":
           return await handleFocus(request, env);
+        case "GET /api/transcribe":
+          return await handleTranscribeStatus(request, env);
+        case "POST /api/transcribe":
+          return await handleTranscribe(request, env, url);
         case "GET /api/usage":
           return await handleUsage(request, env);
         case "POST /api/parent/login":

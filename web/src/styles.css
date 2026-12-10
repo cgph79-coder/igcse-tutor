@@ -516,3 +516,23 @@ label.check input { width: 18px; height: 18px; accent-color: var(--accent); }
 .voice-settings select { width: 100%; }
 .voice-settings .icon-btn { justify-self: start; }
 .voice-settings .voice-hint { margin: 0; }
+
+/* ---- voice status (Listening… / Thinking… / Speaking…) ---- */
+.voice-status {
+  display: flex; align-items: center; gap: 8px; margin: 8px 16px 0; padding: 6px 12px;
+  border-radius: 999px; background: var(--surface); border: 1px solid var(--border);
+  font-size: 14px; color: var(--text); width: fit-content;
+}
+.voice-status.listening { border-color: var(--danger); }
+.voice-status.working::before {
+  content: ""; width: 12px; height: 12px; border-radius: 50%;
+  border: 2px solid var(--accent); border-right-color: transparent; animation: spin 0.8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+.voice-status .level { width: 48px; height: 8px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
+.voice-status .level > span {
+  display: block; height: 100%; background: var(--danger); transform-origin: left; transform: scaleX(0.04);
+  transition: transform 80ms linear;
+}
+.mic-btn.listening { font-size: 20px; font-weight: 700; }
+@media (prefers-reduced-motion: reduce) { .voice-status.working::before { animation: none; } }

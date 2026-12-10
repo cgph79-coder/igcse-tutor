@@ -6,7 +6,7 @@ An AI study and revision tutor for Cambridge IGCSE, built for one student first 
 
 **Modes:** Learn · Explain it · Practise (original exam-style questions, marked) · Mark my answer · Quick quiz. The **Arcade** has quick recall games: Asteroid answers (all subjects) and Dispatches, a text adventure for every subject where you travel as a young newspaper reporter and check a fact at every stop. Every run counts towards a career: each topic has three levels, and ranks go from Cub reporter to Editor. The career is saved on the device and the Worker (progress only), and shown in the parent view. Topics at three stars open the Editor's desk: three exam-style questions with typed answers, marked by the tutor against a mark scheme (up to 4 a day). Progress and a "weak topics" list are kept on the device.
 
-**Explain it (voice):** he explains an idea out loud, as he would to a teacher in class. The tutor asks follow-up questions ("why?", "give me an example"), nudges rather than gives answers, and if he doesn't understand (he can say so, or tap 🤔 Help me understand) it teaches the idea in a short mini-lesson and then asks him to explain it back. At the end it gives feedback on what he covered, the key terms he missed, how clear he was, and a short model explanation, with a score. Tap 🎤 to talk (in any mode); replies are read aloud and shown as text, and 🔊 under any reply reads it again. In Explain it, **hands-free** (on by default) listens after each reply and sends when he pauses, so it flows like a conversation. Voice uses the browser's built-in speech features, so there is no extra cost or setup. What he says becomes text first and goes through the same privacy filter, safety checks and parent logs as typing. Note that the browser's speech service (Google in Chrome, Apple in Safari) turns the audio into text. Talking works in Chrome and Safari but not Firefox, where he can still type. **⚙ Voice** (in Explain it, and on the Progress page) chooses the reading voice and speed from the voices installed on the device; downloading an Enhanced or Premium English voice in the phone's or Mac's settings makes it sound much more natural.
+**Explain it (voice):** he explains an idea out loud, as he would to a teacher in class. The tutor asks follow-up questions ("why?", "give me an example"), nudges rather than gives answers, and if he doesn't understand (he can say so, or tap 🤔 Help me understand) it teaches the idea in a short mini-lesson and then asks him to explain it back. At the end it gives feedback on what he covered, the key terms he missed, how clear he was, and a short model explanation, with a score. Tap 🎤 to talk (in any mode); replies are read aloud and shown as text, and 🔊 under any reply reads it again. In Explain it, **hands-free** (on by default) listens after each reply and sends when he pauses, so it flows like a conversation. What he says is recorded on the device, which notices when he stops talking (or he taps ✓), then sent through the Worker to a speech-to-text service (Whisper on Groq, with the topic's key terms as a vocabulary hint so subject words come out right). This works the same on iPhone, Android, Mac and in every browser. The audio is never stored; the text then goes through the same privacy filter, safety checks and parent logs as typing. Until the Groq key is set (see *Voice answers (Groq)* below), the app falls back to the browser's own speech recognition, which works in Chrome and Safari only and is less reliable on iPhones. Replies are read aloud by the device's own voices. **⚙ Voice** (in Explain it, and on the Progress page) chooses the reading voice and speed from the voices installed on the device; downloading an Enhanced or Premium English voice in the phone's or Mac's settings makes it sound much more natural.
 
 **Photos and files:** tap 📎 to add up to 6 photos of handwritten work, a PDF, a Word (.docx) or a .txt file. Word and .txt files are read on the phone and go through the normal tutor. Photos and PDF pages (up to 6, so handwriting on worksheets is seen) go to an image-reading model (Claude Sonnet via OpenRouter by default), which marks the work against the syllabus and mark-scheme principles.
 
@@ -193,6 +193,20 @@ Photos need a model that can read images; DeepSeek can't. By default they go to 
 Until that key is set, the app tells him photo checking isn't switched on yet. To use a cheaper model, change `LLM_VISION_MODEL` in `worker/wrangler.toml` (e.g. `anthropic/claude-haiku-5.5`) and run `npm run deploy:worker`.
 
 Privacy: photos are shrunk on the phone, sent only through your Worker, and never stored — the parent log shows "[1 photo(s) attached]" plus the tutor's feedback. The privacy filter can't remove names written in a photo, so the app reminds him to crop them out, and the tutor is told to ignore any it sees. On OpenRouter the Worker asks for providers that don't store or train on prompts.
+
+### Voice answers (Groq)
+
+Speech-to-text for voice answers goes through Groq's Whisper (fast, and costs well under 1p per minute of speech). Without a key, the app uses the browser's own speech recognition instead.
+
+1. Sign up at console.groq.com, add a payment method if you want higher limits, check the data controls in its settings, and create an API key under **API Keys**.
+2. Give the key to the Worker and deploy:
+
+   ```bash
+   npx wrangler secret put STT_API_KEY --cwd worker
+   npm run deploy:worker
+   ```
+
+`DAILY_TRANSCRIBE_LIMIT` in `worker/wrangler.toml` caps voice answers per day (default 400). `STT_MODEL` can be `whisper-large-v3` for slightly better accuracy at a little more delay. The Worker logs timings (never words or audio) so slowness can be traced: `stt … ms=` for speech-to-text, and `first_ms=` for how long the tutor took to start replying. See them with `npx wrangler tail --cwd worker`.
 
 ### Change the daily limits or reply length
 

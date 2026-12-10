@@ -168,3 +168,26 @@ export function markExam(token: string, runId: string, answers: string[]) {
   return postJson<{ got: number; max: number; results: ExamResult[] } | { safeguarding: true; message: string }>(
     "/api/exam/mark", token, { runId, answers });
 }
+
+/** Is server speech-to-text set up on the Worker? (If not, the browser's own is used.) */
+export async function transcribeStatus(token: string): Promise<boolean> {
+  try {
+    const res = await fetch(WORKER_URL + "/api/transcribe", { headers: { Authorization: `Bearer ${token}` } });
+    if (!res.ok) return false;
+    return Boolean(((await res.json()) as { enabled?: boolean }).enabled);
+  } catch {
+    return false;
+  }
+}
+
+/** Turn one recorded answer into text. The audio isn't stored anywhere. */
+export async function transcribeAudio(token: string, audio: Blob, code: string, topicId: string): Promise<string> {
+  const q = new URLSearchParams({ code, topicId });
+  const res = await fetch(`${WORKER_URL}/api/transcribe?${q}`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": audio.type || "audio/webm" },
+    body: audio,
+  });
+  if (!res.ok) throw await errorFrom(res);
+  return ((await res.json()) as { text?: string }).text ?? "";
+}

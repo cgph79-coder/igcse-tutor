@@ -133,6 +133,17 @@ export async function postCareer(token: string, career: unknown): Promise<unknow
   return ((await res.json()) as { career: unknown }).career;
 }
 
+/** Send the device's study progress; returns the Worker's merged copy (raw: check it with cleanProgress). */
+export async function postProgress(token: string, progress: unknown): Promise<unknown> {
+  const res = await fetch(WORKER_URL + "/api/progress", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ progress }),
+  });
+  if (!res.ok) throw await errorFrom(res);
+  return ((await res.json()) as { progress: unknown }).progress;
+}
+
 export interface ExamQuestionPublic {
   q: string;
   marks: number;

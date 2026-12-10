@@ -3,22 +3,9 @@
  * localStorage implementation can later be swapped for a database-backed one.
  */
 
-export interface ScoreRecord {
-  at: string;
-  mode: string;
-  got: number;
-  max: number;
-}
+import { cleanProgress, MAX_SCORES_PER_TOPIC, type ProgressData, type TopicProgress } from "../../shared/progress";
 
-export interface TopicProgress {
-  code: string;
-  topicId: string;
-  topicTitle: string;
-  subject: string;
-  sessions: number;
-  lastStudied: string;
-  scores: ScoreRecord[];
-}
+export type { ScoreRecord, TopicProgress } from "../../shared/progress";
 
 /** One completed Pomodoro focus block. */
 export interface FocusRecord {
@@ -32,7 +19,11 @@ export interface FocusRecord {
 
 export interface ProgressStore {
   recordStudy(p: { code: string; topicId: string; topicTitle: string; subject: string }): Promise<void>;
-  recordScore(p: { code: string; topicId: string; topicTitle: string; subject: string; mode: string; got: number; max: number }): Promise<void>;
+  recordScore(p: { code: string; topicId: string; topicTitle: string; subject: string; mode: string; got: number; max: number; spoken?: boolean }): Promise<void>;
+  /** Everything, in the shape that's synced with the Worker. */
+  data(): ProgressData;
+  /** Replace with a merged copy (after syncing). */
+  replace(data: ProgressData): void;
   all(): Promise<TopicProgress[]>;
   weakest(limit?: number): Promise<Array<TopicProgress & { average: number }>>;
   recordFocus(r: FocusRecord): Promise<void>;
@@ -77,13 +68,21 @@ export class LocalProgressStore implements ProgressStore {
     this.write(data);
   }
 
-  async recordScore(p: { code: string; topicId: string; topicTitle: string; subject: string; mode: string; got: number; max: number }) {
+  async recordScore(p: { code: string; topicId: string; topicTitle: string; subject: string; mode: string; got: number; max: number; spoken?: boolean }) {
     const data = this.read();
     const t = this.upsert(data, p);
-    t.scores.push({ at: new Date().toISOString(), mode: p.mode, got: p.got, max: p.max });
-    t.scores = t.scores.slice(-50);
+    t.scores.push({ at: new Date().toISOString(), mode: p.mode, got: p.got, max: p.max, ...(p.spoken ? { spoken: true } : {}) });
+    t.scores = t.scores.slice(-MAX_SCORES_PER_TOPIC);
     t.lastStudied = new Date().toISOString();
     this.write(data);
+  }
+
+  data(): ProgressData {
+    return cleanProgress({ topics: this.read() }) ?? { v: 1, topics: {} };
+  }
+
+  replace(data: ProgressData) {
+    this.write(data.topics);
   }
 
   async all() {

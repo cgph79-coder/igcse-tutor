@@ -43,3 +43,9 @@ LOG_RETENTION_DAYS = "90"
 EXAM_DAILY_LIMIT = "4"          # Editor's desk runs per day (exam-style questions marked by the tutor; 2 model calls each)
 MAX_TOKENS_EXAM = "2500"        # writing the 3 questions and their mark schemes
 MAX_TOKENS_EXAM_MARK = "1500"   # marking the 3 answers
+
+# --- Voice: speech-to-text (Whisper on Groq) ---
+# Its key is the STT_API_KEY secret. Until that's set, the app uses the browser's own speech recognition.
+STT_BASE_URL = "https://api.groq.com/openai/v1"
+STT_MODEL = "whisper-large-v3-turbo"   # fast and cheap; "whisper-large-v3" is slightly more accurate but slower
+DAILY_TRANSCRIBE_LIMIT = "400"         # voice answers per student per day

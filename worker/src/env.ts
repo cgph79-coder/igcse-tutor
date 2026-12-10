@@ -12,6 +12,8 @@ export interface Env {
   PARENT_PASSWORD: string;
   TOKEN_SECRET: string;
   BLOCKED_TERMS?: string;
+  /** Key for speech-to-text (Groq by default). Until it's set, the app uses the browser's own speech recognition. */
+  STT_API_KEY?: string;
 
   // Plain config (wrangler.toml [vars])
   LLM_BASE_URL: string;
@@ -35,6 +37,11 @@ export interface Env {
   EXAM_DAILY_LIMIT?: string;
   MAX_TOKENS_EXAM?: string;
   MAX_TOKENS_EXAM_MARK?: string;
+  /** Speech-to-text: any OpenAI-compatible /audio/transcriptions API. */
+  STT_BASE_URL?: string;
+  STT_MODEL?: string;
+  /** Voice recordings transcribed per student per UK day. */
+  DAILY_TRANSCRIBE_LIMIT?: string;
 }
 
 export function num(value: string | undefined, fallback: number): number {

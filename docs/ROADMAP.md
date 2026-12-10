@@ -11,7 +11,7 @@ Quick fixes from using the app. **Check this first at the start of each work ses
 | F1 | 2026-11-26 | Student (via parent) | Arcade | Not enough time to read the question before the rocks start falling. | S | done: reading pause of 2–6 s with a progress bar (PR #4) |
 | F2 | 2026-11-26 | Card review | Arcade cards | 2 wrong and 2 weak History cards out of 26 (see "Card quality" below). | M | done: 4 cards removed from the live bank; every new batch is now checked before use (PR #5) |
 | F3 | 2026-11-26 | Student (app) | Arcade | The rocks could look more like asteroids instead of dark beige blobs. | S | done: grey cratered rocks with lumpy outlines and shading (CSS only, `web/src/styles.css`) |
-| F4 | 2026-11-27 | Student (app) | Arcade: Dispatches, Additional Mathematics · Functions | Lots of duplicate questions in the functions script. Also, the script could try to make the maths more relevant to the story, which would make it more relevant and give some context as to why maths is important. | duplicates S · story maths M | new |
+| F4 | 2026-11-27 | Student (app) | Arcade: Dispatches, Additional Mathematics · Functions | Lots of duplicate questions in the functions script. Also, the script could try to make the maths more relevant to the story, which would make it more relevant and give some context as to why maths is important. | duplicates S · story maths M | duplicates done: near-copies (same answer, mostly the same words) are kept out of the bank and out of any one round, and ones already banked are cleared (`worker/src/quiz.ts`). Story maths: planned as 1d below |
 
 **Adding feedback:** add a row with the next number. Write what happened in the user's words, not the fix. Keep fixed items for a month, then move them to the bottom of this file's history (git keeps the rest).
 
@@ -130,6 +130,19 @@ Next: Lane runner, Defend the base, Speed tiles (see also item 1b, the Dispatche
 **Phases left:**
 - **4.** Topic-specific scenes written by Claude, checked like the cards and banked in KV.
 - **Later:** new challenge types that need new card formats (put events in order, pick the source to trust, odd one out). These need a change to the card prompt on the Worker.
+
+## 1d. Dispatches: a story question set (planned, from F4)
+
+**Why:** Finn asked for the maths to fit the story, so it shows why the maths matters. Right now Dispatches uses the same quick recall cards as Asteroid answers, which are general exam-style questions.
+
+**What:**
+- A separate card set for Dispatches, set inside the reporter's world, testing the same syllabus skill. For example, a function gives the train fare for x stops (find f(3), or the inverse to get stops from a fare), or a paper's sales over time.
+- Start with Additional Maths, where it helps most. Then Science (rates, energy costs, concentrations) and Computer Science (file sizes, binary, data transmission). History already fits the story.
+- Its own bank (`qbank:story-v1:…`), its own prompt, and the same second-pass check as the cards. Questions can be a little longer than Asteroid cards, but stay one step each.
+- Fall back to the normal cards if the story set is short, so runs never fail.
+- Check a sample per subject in the first week, as with the cards.
+
+**Size:** M (a few hours). **Status:** to pick up next, before or alongside "Phone in your story" (spoken explanation at the end of a run).
 
 ## 2. Pomodoro study timer
 

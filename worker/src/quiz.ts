@@ -173,6 +173,51 @@ export function sample<T>(list: T[], n: number, rand = Math.random): T[] {
   return copy.slice(0, n);
 }
 
+// ---------- near-duplicate cards ----------
+
+/** Words that don't tell two questions apart ("what", "find", "given", …). */
+const FILLER = new Set(
+  "a an the of is are was were be what which who whom whose why how when where find given if then that this these those to in on for and or with by as at from it its value values work out calculate state write following correct true best describes".split(" "),
+);
+
+/** The words, numbers and symbols-as-words of a question ("f(x) = 2x + 3" → f, x, 2x, 3). */
+export function cardWords(text: string): Set<string> {
+  return new Set(
+    text
+      .toLowerCase()
+      .replace(/[−–]/g, "-")
+      .split(/[^a-z0-9]+/)
+      .filter((w) => w && !FILLER.has(w)),
+  );
+}
+
+function overlap(a: Set<string>, b: Set<string>): number {
+  if (!a.size || !b.size) return 0;
+  let both = 0;
+  for (const w of a) if (b.has(w)) both++;
+  return both / (a.size + b.size - both);
+}
+
+const answerText = (q: McqQuestion) => (q.options[q.answer] ?? "").toLowerCase().replace(/\s+/g, "");
+
+/**
+ * Two cards that ask the same thing in different words: the same right answer and mostly the
+ * same words, or almost all the same words whatever the answer.
+ */
+export function nearDuplicate(a: McqQuestion, b: McqQuestion): boolean {
+  const wa = cardWords(a.q);
+  const wb = cardWords(b.q);
+  const sim = overlap(wa, wb);
+  return sim >= 0.85 || (sim >= 0.6 && answerText(a) === answerText(b));
+}
+
+/** Keep the first of any near-duplicates. */
+export function dedupeCards(cards: McqQuestion[]): McqQuestion[] {
+  const kept: McqQuestion[] = [];
+  for (const c of cards) if (!kept.some((k) => nearDuplicate(k, c))) kept.push(c);
+  return kept;
+}
+
 export function bankKey(code: string, tier: string | null, topicId: string) {
   // "cards" keeps the arcade's own set apart from anything else; bump the version if the card style changes.
   return `qbank:cards-v3:${code}:${tier ?? "-"}:${topicId}`;
@@ -181,13 +226,12 @@ export function bankKey(code: string, tier: string | null, topicId: string) {
 export async function readBank(kv: KVNamespace, key: string): Promise<McqQuestion[]> {
   const raw = await kv.get<unknown>(key, "json");
   if (!Array.isArray(raw)) return [];
-  return raw.map(validateQuestion).filter((q): q is McqQuestion => q !== null);
+  // Near-copies already saved are dropped here, and so cleared from the bank at its next save.
+  return dedupeCards(raw.map(validateQuestion).filter((q): q is McqQuestion => q !== null));
 }
 
 export async function addToBank(kv: KVNamespace, key: string, fresh: McqQuestion[]): Promise<void> {
-  const bank = await readBank(kv, key);
-  const seen = new Set(bank.map((q) => q.q.toLowerCase()));
-  for (const q of fresh) if (!seen.has(q.q.toLowerCase())) bank.push(q);
+  const bank = dedupeCards([...(await readBank(kv, key)), ...fresh]);
   await kv.put(key, JSON.stringify(bank.slice(-BANK_MAX)), { expirationTtl: BANK_TTL });
 }
 

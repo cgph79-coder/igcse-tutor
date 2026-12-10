@@ -245,8 +245,9 @@ if (synth) {
 }
 
 /** The voices he can choose from right now (the list can arrive a moment after the page loads). */
+/** Voices he can choose from right now: the AI voices (if on), then the device's own. */
 export function availableVoices(): VoiceOption[] {
-  return synth ? voiceOptions(synth.getVoices()) : [];
+  return [...aiVoiceOptions(), ...(synth ? voiceOptions(synth.getVoices()) : [])];
 }
 
 /** Run cb whenever the device's list of voices changes. Returns a function that stops it. */
@@ -283,9 +284,49 @@ export function testVoice() {
   startSpeaking().finish("Hi! This is how I'll sound when I read out my replies. Now you explain something to me.");
 }
 
+// ---------------- the AI voice (Orpheus on Groq, through the Worker) ----------------
+
+/** Voice ids for AI voices are "ai:<name>"; everything else is a device voice. */
+export const AI_PREFIX = "ai:";
+type AiFetcher = (text: string, voice: string) => Promise<ArrayBuffer>;
+let aiFetcher: AiFetcher | null = null;
+let aiVoices: string[] = [];
+
+/** Turn the AI voice on (with the Worker call that makes the audio and its voices) or off (null). */
+export function configureAiVoice(fetcher: AiFetcher | null, voices: string[] = []) {
+  aiFetcher = fetcher && voices.length ? fetcher : null;
+  aiVoices = aiFetcher ? voices : [];
+  for (const cb of voiceListeners) cb();
+}
+
+/** When the AI voice last failed: after a failure the device voice is used for a while, to avoid delays. */
+let aiFailedAt = 0;
+const AI_RETRY_MS = 5 * 60 * 1000;
+
+/** The AI voice to use now, or null for the device's own voice. With no choice made, AI is the default. */
+export function currentAiVoice(): string | null {
+  if (!aiFetcher || Date.now() - aiFailedAt < AI_RETRY_MS) return null;
+  if (voiceId?.startsWith(AI_PREFIX)) {
+    const name = voiceId.slice(AI_PREFIX.length);
+    return aiVoices.includes(name) ? name : aiVoices[0];
+  }
+  return voiceId ? null : aiVoices[0];
+}
+
+/** The AI voices on offer, for the picker. */
+export function aiVoiceOptions(): VoiceOption[] {
+  return aiVoices.map((v) => ({ id: AI_PREFIX + v, label: `${v[0].toUpperCase()}${v.slice(1)} (AI voice, US) ★★`, quality: 9 }));
+}
+
+let playCtx: AudioContext | null = null;
+
 let primed = false;
-/** iPhones only allow speech that starts from a tap; call this from a tap once to unlock it. */
+/** iPhones only allow sound that starts from a tap; call this from a tap to unlock speech and audio. */
 export function primeSpeech() {
+  if (typeof AudioContext !== "undefined") {
+    playCtx ??= new AudioContext();
+    if (playCtx.state === "suspended") void playCtx.resume().catch(() => {});
+  }
   if (!synth || primed) return;
   primed = true;
   const u = new SpeechSynthesisUtterance(" ");
@@ -293,15 +334,45 @@ export function primeSpeech() {
   synth.speak(u);
 }
 
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/** Fetch and decode one piece of AI speech; null if anything goes wrong (the device voice is used instead). */
+async function fetchAiAudio(text: string, voiceName: string): Promise<AudioBuffer | null> {
+  if (!aiFetcher || typeof AudioContext === "undefined") return null;
+  try {
+    playCtx ??= new AudioContext();
+    const data = await Promise.race([aiFetcher(text, voiceName), sleep(10000).then(() => null)]);
+    return data ? await playCtx.decodeAudioData(data) : null;
+  } catch {
+    return null;
+  }
+}
+
+interface SpeechItem {
+  text: string;
+  /** Say this in the AI voice (otherwise the device voice). */
+  ai: boolean;
+  /** The AI audio, once its fetch has started. */
+  audio?: Promise<AudioBuffer | null>;
+}
+
+/** How many sentences of AI speech to fetch ahead of the one playing, so there are no gaps. */
+const PREFETCH = 2;
+
 /**
- * Reads one reply aloud, sentence by sentence as it streams in.
+ * Reads one reply aloud, sentence by sentence as it streams in, in the AI voice if it's on
+ * (fetching the next sentences while one plays) or the device's own voice.
  * feed() with the text so far; finish() with the whole reply. onIdle runs once everything is said.
  */
 export class ReplySpeaker {
   private spokenTo = 0;
-  private pending = 0;
+  private queue: SpeechItem[] = [];
+  private playing = false;
   private finished = false;
   private stopped = false;
+  private source: AudioBufferSourceNode | null = null;
+  private aiFailed = false;
+  private readonly aiVoice = currentAiVoice();
 
   constructor(private onIdle?: () => void) {}
 
@@ -325,35 +396,100 @@ export class ReplySpeaker {
   stop() {
     this.stopped = true;
     this.finished = true;
-    if (this.pending > 0) synth?.cancel();
-    this.pending = 0;
+    this.queue = [];
+    try {
+      this.source?.stop();
+    } catch {
+      /* already stopped */
+    }
+    synth?.cancel();
   }
 
   get active() {
-    return !this.stopped && (this.pending > 0 || !this.finished);
+    return !this.stopped && (this.playing || this.queue.length > 0 || !this.finished);
+  }
+
+  private get useAi() {
+    return Boolean(this.aiVoice) && !this.aiFailed;
   }
 
   private say(raw: string) {
-    if (!synth) return;
-    for (const chunk of chunkForSpeech(speakable(raw))) {
-      const u = new SpeechSynthesisUtterance(chunk);
+    // The AI voice takes at most 200 characters at a time.
+    const ai = this.useAi;
+    for (const text of chunkForSpeech(speakable(raw), ai ? 190 : 220)) this.queue.push({ text, ai });
+    this.pump();
+  }
+
+  /** Start fetching the next few AI sentences, and play the next one if nothing is playing. */
+  private pump() {
+    if (this.stopped) return;
+    for (let i = 0; i < Math.min(PREFETCH, this.queue.length); i++) {
+      const item = this.queue[i];
+      if (item.ai && !item.audio && this.aiVoice) {
+        if (this.aiFailed) {
+          item.ai = false; // the AI voice just failed: say the rest in the device voice
+          continue;
+        }
+        item.audio = fetchAiAudio(item.text, this.aiVoice).then((buf) => {
+          if (!buf) {
+            this.aiFailed = true;
+            aiFailedAt = Date.now();
+          }
+          return buf;
+        });
+      }
+    }
+    if (!this.playing && this.queue.length) void this.playNext();
+  }
+
+  private async playNext() {
+    this.playing = true;
+    const item = this.queue[0];
+    if (item.ai && !item.audio && this.aiFailed) item.ai = false;
+    const buf = item.ai && item.audio ? await item.audio : null;
+    if (this.stopped) return;
+    this.queue.shift();
+    this.pump(); // fetch ahead while this one plays
+    if (buf && (await this.ready())) await this.playBuffer(buf);
+    else await this.speakDevice(item.text);
+    this.playing = false;
+    if (this.stopped) return;
+    if (this.queue.length) this.pump();
+    else this.checkIdle();
+  }
+
+  private async ready() {
+    if (!playCtx) return false;
+    if (playCtx.state !== "running") await Promise.race([playCtx.resume().catch(() => {}), sleep(300)]);
+    return playCtx.state === "running";
+  }
+
+  private playBuffer(buf: AudioBuffer) {
+    return new Promise<void>((resolve) => {
+      const src = playCtx!.createBufferSource();
+      src.buffer = buf;
+      src.connect(playCtx!.destination);
+      src.onended = () => resolve();
+      this.source = src;
+      src.start();
+    });
+  }
+
+  private speakDevice(text: string) {
+    return new Promise<void>((resolve) => {
+      if (!synth || this.stopped) return resolve();
+      const u = new SpeechSynthesisUtterance(text);
       u.lang = voice?.lang ?? "en-GB";
       if (voice) u.voice = voice;
       u.rate = rate;
-      const done = () => {
-        if (this.stopped) return;
-        this.pending = Math.max(0, this.pending - 1);
-        this.checkIdle();
-      };
-      u.onend = done;
-      u.onerror = done;
-      this.pending++;
+      u.onend = () => resolve();
+      u.onerror = () => resolve();
       synth.speak(u);
-    }
+    });
   }
 
   private checkIdle() {
-    if (this.finished && this.pending === 0 && !this.stopped) {
+    if (this.finished && !this.playing && this.queue.length === 0 && !this.stopped) {
       this.stopped = true;
       this.onIdle?.();
     }

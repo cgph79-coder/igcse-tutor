@@ -1,7 +1,7 @@
 import "katex/dist/katex.min.css";
 import "./styles.css";
 import { SYLLABUSES, findSyllabus, findTopic, type Syllabus } from "../../syllabus/index";
-import { ApiError, loginAs, streamChat, transcribeAudio, transcribeStatus, type ChatMessage } from "./api";
+import { ApiError, loginAs, speakText, streamChat, transcribeAudio, voiceStatus, type ChatMessage } from "./api";
 import { extractScore, renderMarkdown } from "./render";
 import { LocalProgressStore, prefs, type ProgressStore } from "./storage";
 import { applyTheme, el, groupField, initTheme, nextTheme } from "./ui";
@@ -12,7 +12,7 @@ import { flushFocus, queueFocus, startFocusSync } from "./focus-sync";
 import { feedbackButton } from "./feedback";
 import { ACCEPT, MAX_PHOTOS, onAttachmentWarning, readAttachment, type Attachment } from "./attachments";
 import {
-  availableVoices, canListen, canSpeak, currentRate, isSpeaking, Listener, onVoicesChanged, primeSpeech, RATES,
+  availableVoices, canListen, canSpeak, configureAiVoice, currentAiVoice, currentRate, isSpeaking, Listener, onVoicesChanged, primeSpeech, RATES,
   setRate, setVoice, startSpeaking, stopSpeaking, testVoice, type ReplySpeaker,
 } from "./speech";
 import { canRecord, closeMic, VoiceRecorder } from "./recorder";
@@ -110,10 +110,27 @@ const useServerStt = () => serverStt === true && canRecord;
 /** Can he talk at all on this device? (Shown optimistically until the Worker has answered.) */
 const canTalk = () => useServerStt() || canListen || (serverStt === null && canRecord);
 
+/** Ask the Worker which voice features are on: speech-to-text, and the AI voice for replies. */
 async function checkServerStt() {
   if (!state.token) return;
   const before = canTalk();
-  serverStt = await transcribeStatus(state.token);
+  const status = await voiceStatus(state.token);
+  serverStt = status.stt;
+  configureAiVoice(
+    status.tts
+      ? async (text, voice) => {
+          if (!state.token) throw new Error("logged out");
+          try {
+            return await speakText(state.token, text, voice);
+          } catch (ex) {
+            // Today's AI voice allowance is used up: carry on with the device voice.
+            if (ex instanceof ApiError && (ex.kind === "limit" || ex.status === 501)) configureAiVoice(null);
+            throw ex;
+          }
+        }
+      : null,
+    status.voices,
+  );
   // Show or hide the mic if that changed, unless he's in the middle of something.
   if (canTalk() !== before && state.view === "chat" && !state.busy && !listener && !(textarea?.value ?? "").trim()) render();
 }
@@ -677,7 +694,9 @@ function voiceSettings(full = false) {
   const fill = () => {
     const voices = availableVoices();
     const chosen = prefs.get("voice");
-    select.replaceChildren(el("option", { value: "" }, voices.length ? "Automatic (best UK voice)" : "Loading voices…"));
+    const ai = currentAiVoice();
+    const auto = !prefs.get("voice") && ai ? `Automatic (AI voice: ${ai[0].toUpperCase()}${ai.slice(1)})` : "Automatic (best UK voice)";
+    select.replaceChildren(el("option", { value: "" }, voices.length ? auto : "Loading voices…"));
     for (const v of voices) select.append(el("option", { value: v.id }, v.label));
     select.value = chosen && voices.some((v) => v.id === chosen) ? chosen : "";
   };
@@ -706,11 +725,14 @@ function voiceSettings(full = false) {
     el("label", { class: "field" }, "Voice", select),
     groupField("Speed", speed),
     test,
+    el("p", { class: "voice-hint" },
+      "★★ AI voices sound the most natural (they need an internet connection; speed doesn't apply to them). " +
+      "★ = the most natural of this device's own voices."),
     full ? el("p", { class: "voice-hint" },
-      "★ = usually the most natural. For better voices, download an Enhanced or Premium English voice in your device's settings " +
+      "For better device voices, download an Enhanced or Premium English voice in your device's settings " +
       "(iPhone/iPad: Settings → Accessibility → Spoken Content → Voices; Mac: System Settings → Accessibility → Spoken Content → System voice → Manage Voices), " +
       "then fully close and reopen the browser or app. On a Mac, use Safari: Chrome can't use downloaded voices. " +
-      "Microsoft Edge also has free, natural-sounding voices.") : el("p", { class: "voice-hint" }, "★ = usually the most natural. More voices: see Progress."),
+      "Microsoft Edge also has free, natural-sounding voices.") : "",
   );
   return box;
 }

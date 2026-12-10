@@ -93,3 +93,21 @@ describe("voice choice", () => {
     expect(chooseVoice(mac, null)?.name).toBe("Jamie");
   });
 });
+
+describe("AI voice choice", () => {
+  it("is the default when it's on and nothing is chosen; a device voice choice turns it off", async () => {
+    const { configureAiVoice, currentAiVoice, setVoice, aiVoiceOptions } = await import("../src/speech");
+    expect(currentAiVoice()).toBeNull();
+    configureAiVoice(async () => new ArrayBuffer(0), ["hannah", "troy"]);
+    setVoice(null);
+    expect(currentAiVoice()).toBe("hannah");
+    setVoice("ai:troy");
+    expect(currentAiVoice()).toBe("troy");
+    setVoice("com.apple.voice.premium.en-GB.Malcolm");
+    expect(currentAiVoice()).toBeNull();
+    expect(aiVoiceOptions().map((o) => o.label)).toEqual(["Hannah (AI voice, US) ★★", "Troy (AI voice, US) ★★"]);
+    configureAiVoice(null);
+    setVoice(null);
+    expect(currentAiVoice()).toBeNull();
+  });
+});

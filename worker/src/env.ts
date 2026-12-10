@@ -14,6 +14,8 @@ export interface Env {
   BLOCKED_TERMS?: string;
   /** Key for speech-to-text (Groq by default). Until it's set, the app uses the browser's own speech recognition. */
   STT_API_KEY?: string;
+  /** Optional separate key for the AI voice; if unset, STT_API_KEY (Groq) is used. */
+  TTS_API_KEY?: string;
 
   // Plain config (wrangler.toml [vars])
   LLM_BASE_URL: string;
@@ -42,6 +44,11 @@ export interface Env {
   STT_MODEL?: string;
   /** Voice recordings transcribed per student per UK day. */
   DAILY_TRANSCRIBE_LIMIT?: string;
+  /** Text-to-speech (the tutor's AI voice): OpenAI-compatible /audio/speech; uses STT_API_KEY unless TTS_API_KEY is set. */
+  TTS_BASE_URL?: string;
+  TTS_MODEL?: string;
+  /** Characters of tutor replies read by the AI voice per student per UK day (0 turns the AI voice off). */
+  DAILY_SPEECH_CHARS?: string;
 }
 
 export function num(value: string | undefined, fallback: number): number {

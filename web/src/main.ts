@@ -17,6 +17,7 @@ import {
 } from "./speech";
 import { canRecord, closeMic, VoiceRecorder } from "./recorder";
 import { syncProgress } from "./progress-sync";
+import { assignmentsPanel, cachedAssignments } from "./assignments-view";
 import { summarize, type ProgressData, type Suggestion } from "../../shared/progress";
 import { loadCareer } from "./career-sync";
 
@@ -1056,7 +1057,7 @@ function startSuggestion(sg: Suggestion) {
 /** One card per subject: coverage, this week's spoken explanation, strengths, areas to develop, what next. */
 function subjectCards(progress: ProgressData) {
   const frag = document.createDocumentFragment();
-  const summaries = summarize(progress, loadCareer(), new Date(), { [state.code]: currentTier() });
+  const summaries = summarize(progress, loadCareer(), new Date(), { [state.code]: currentTier() }, cachedAssignments());
   const pct = (x: number) => `${Math.round(x * 100)}%`;
   for (const sm of summaries) {
     const spokenDone = sm.spokenThisWeek >= sm.spokenTarget;
@@ -1109,6 +1110,17 @@ async function renderProgress(panel: HTMLElement) {
   const subjects = el("div", { class: "subjects" }, subjectCards(store.data()));
   panel.append(el("h2", {}, "Your subjects"), subjects);
   void syncNow().then((p) => subjects.isConnected && subjects.replaceChildren(subjectCards(p)));
+
+  // Wolsey Hall marked work: marks feed the subject cards above, comments go to the tutor.
+  panel.append(
+    el("h2", { style: "margin-top:24px" }, "Wolsey Hall marked work"),
+    assignmentsPanel({
+      base: "/api",
+      token: () => state.token,
+      onAuthLost: logOut,
+      onChange: () => subjects.isConnected && subjects.replaceChildren(subjectCards(store.data())),
+    }),
+  );
 
   panel.append(el("h2", { style: "margin-top:24px" }, "Focus time"));
   const startOfToday = new Date();

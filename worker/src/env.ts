@@ -49,6 +49,9 @@ export interface Env {
   TTS_MODEL?: string;
   /** Characters of tutor replies read by the AI voice per student per UK day (0 turns the AI voice off). */
   DAILY_SPEECH_CHARS?: string;
+  /** Wolsey Hall marked assignments the AI may read per day (each is one image-model call). */
+  DAILY_ASSIGNMENT_READS?: string;
+  MAX_TOKENS_ASSIGNMENT?: string;
 }
 
 export function num(value: string | undefined, fallback: number): number {

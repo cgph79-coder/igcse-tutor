@@ -49,7 +49,7 @@ async function loadImage(file: Blob): Promise<CanvasImageSource & { width: numbe
   }
 }
 
-function canvasToJpeg(source: CanvasImageSource, w: number, h: number): string {
+export function canvasToJpeg(source: CanvasImageSource, w: number, h: number): string {
   const scale = Math.min(1, MAX_SIDE / Math.max(w, h));
   const canvas = document.createElement("canvas");
   canvas.width = Math.round(w * scale);

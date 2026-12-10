@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chunkForSpeech, lastSafeCut, speakable } from "../src/speech";
+import { chooseVoice, chunkForSpeech, lastSafeCut, speakable, voiceOptions } from "../src/speech";
 
 describe("speakable", () => {
   it("drops Markdown symbols and the score tag", () => {
@@ -51,5 +51,29 @@ describe("chunkForSpeech", () => {
     expect(chunks.length).toBeGreaterThan(2);
     for (const c of chunks) expect(c.length).toBeLessThanOrEqual(220);
     expect(chunks.join(" ")).toBe(long);
+  });
+});
+
+describe("voice choice", () => {
+  const v = (name: string, lang: string, extra = {}) => ({ name, lang, voiceURI: `${name}-${lang}`, ...extra });
+  const voices = [
+    v("Samantha", "en-US"),
+    v("Bubbles", "en-US"),
+    v("Daniel", "en-GB"),
+    v("Serena (Premium)", "en-GB"),
+    v("Thomas", "fr-FR"),
+    v("Karen", "en-AU"),
+  ];
+
+  it("offers English voices only, UK first and natural-sounding first, without joke voices", () => {
+    const labels = voiceOptions(voices).map((o) => o.label);
+    expect(labels).toEqual(["Serena (Premium) (UK) ★", "Daniel (UK)", "Karen (Australian)", "Samantha (US)"]);
+  });
+
+  it("uses his choice if it's on the device, otherwise the best UK voice", () => {
+    expect(chooseVoice(voices, "Karen-en-AU")?.name).toBe("Karen");
+    expect(chooseVoice(voices, "Gone-en-GB")?.name).toBe("Serena (Premium)");
+    expect(chooseVoice(voices, null)?.name).toBe("Serena (Premium)");
+    expect(chooseVoice([v("Thomas", "fr-FR")], null)).toBeNull();
   });
 });

@@ -4,7 +4,7 @@
  * subject, topic, game), never the conversation.
  */
 import { WORKER_URL } from "./config";
-import { el } from "./ui";
+import { el, groupField } from "./ui";
 
 declare const __BUILD_ID__: string;
 
@@ -72,7 +72,7 @@ export function openFeedback(o: FeedbackOptions) {
   const status = el("p", { class: "meta", role: "status" });
   const send = el("button", { type: "submit", class: "play-btn" }, "Send") as HTMLButtonElement;
   const form = el("form", { class: "feedback-form" },
-    el("label", { class: "field" }, "What is it about?", seg),
+    groupField("What is it about?", seg),
     el("label", { class: "field" }, "Your feedback", text),
     counter,
     attachLabel,

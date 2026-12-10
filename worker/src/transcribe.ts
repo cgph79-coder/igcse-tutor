@@ -89,3 +89,39 @@ export async function transcribe(target: SttTarget, audio: ArrayBuffer, type: st
   }
   return cleanTranscript((await res.json()) as { text?: string; segments?: Segment[] });
 }
+
+// ---------------- text-to-speech (the tutor's voice) ----------------
+
+/** Orpheus English voices on Groq. */
+export const TTS_VOICES = ["hannah", "diana", "autumn", "troy", "daniel", "austin"] as const;
+export type TtsVoice = (typeof TTS_VOICES)[number];
+/** Orpheus takes at most 200 characters per request; the app splits replies to fit. */
+export const MAX_TTS_CHARS = 200;
+
+/** Make text safe for Orpheus: square brackets are read as stage directions, so remove them. */
+export function cleanForTts(text: string): string {
+  return text
+    .replace(/\[(\d+)\]/g, "($1 marks)")
+    .replace(/[[\]]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** Turn up to 200 characters into speech. Returns WAV audio, or throws with a short reason. */
+export async function synthesize(target: SttTarget, text: string, voice: TtsVoice): Promise<ArrayBuffer> {
+  const res = await fetch(`${target.baseUrl.replace(/\/+$/, "")}/audio/speech`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${target.apiKey}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ model: target.model, input: text, voice, response_format: "wav" }),
+  });
+  if (!res.ok) {
+    let detail = "";
+    try {
+      detail = JSON.stringify((await res.json()) as unknown).slice(0, 200);
+    } catch {
+      /* ignore */
+    }
+    throw new Error(`status=${res.status} ${detail}`);
+  }
+  return res.arrayBuffer();
+}

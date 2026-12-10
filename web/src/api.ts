@@ -191,3 +191,34 @@ export async function transcribeAudio(token: string, audio: Blob, code: string, 
   if (!res.ok) throw await errorFrom(res);
   return ((await res.json()) as { text?: string }).text ?? "";
 }
+
+export interface VoiceStatus {
+  /** Server speech-to-text is on. */
+  stt: boolean;
+  /** The AI voice is on, with these voices. */
+  tts: boolean;
+  voices: string[];
+}
+
+/** Which server voice features are switched on. */
+export async function voiceStatus(token: string): Promise<VoiceStatus> {
+  try {
+    const res = await fetch(WORKER_URL + "/api/voice", { headers: { Authorization: `Bearer ${token}` } });
+    if (!res.ok) return { stt: await transcribeStatus(token), tts: false, voices: [] }; // older Worker
+    const d = (await res.json()) as Partial<VoiceStatus>;
+    return { stt: Boolean(d.stt), tts: Boolean(d.tts), voices: Array.isArray(d.voices) ? d.voices.map(String) : [] };
+  } catch {
+    return { stt: false, tts: false, voices: [] };
+  }
+}
+
+/** One piece (≤ 200 characters) of a reply in the AI voice, as WAV audio. */
+export async function speakText(token: string, text: string, voice: string): Promise<ArrayBuffer> {
+  const res = await fetch(WORKER_URL + "/api/speak", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ text, voice }),
+  });
+  if (!res.ok) throw await errorFrom(res);
+  return res.arrayBuffer();
+}

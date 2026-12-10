@@ -12,6 +12,8 @@
  *   POST /api/focus                 { blocks: [{ at, minutes, code }] } → { saved } (study timer)
  *   POST /api/feedback              { area, text, context? } → { ok } (in-app feedback)
  *   GET  /api/transcribe            → { enabled } (is server speech-to-text set up?)
+ *   GET  /api/voice                 → { stt, tts, voices } (which server voice features are on)
+ *   POST /api/speak                 { text, voice } → audio/wav (the tutor's AI voice, ≤ 200 characters)
  *   POST /api/transcribe?code=…&topicId=…  audio body → { text } (voice answers; audio never stored)
  *   GET  /api/usage                 today's usage for the student
  *   POST /api/parent/login          { password }  → { token }   (parent)
@@ -70,7 +72,19 @@ import {
   type McqQuestion,
 } from "./quiz";
 import { findSyllabus, findTopic } from "../../syllabus/index";
-import { AUDIO_TYPES, baseType, MAX_AUDIO_BYTES, MIN_AUDIO_BYTES, transcribe, vocabularyPrompt } from "./transcribe";
+import {
+  AUDIO_TYPES,
+  baseType,
+  cleanForTts,
+  MAX_AUDIO_BYTES,
+  MAX_TTS_CHARS,
+  MIN_AUDIO_BYTES,
+  synthesize,
+  transcribe,
+  TTS_VOICES,
+  vocabularyPrompt,
+  type TtsVoice,
+} from "./transcribe";
 import { ukDay } from "./ratelimit";
 
 const STUDENT_ID = "student"; // single user for now; becomes a real user id with accounts
@@ -617,6 +631,49 @@ async function handleTranscribe(request: Request, env: Env, url: URL): Promise<R
   }
 }
 
+// ---------- text-to-speech (the tutor's AI voice) ----------
+
+const ttsKey = (env: Env) => env.TTS_API_KEY || env.STT_API_KEY;
+const ttsOn = (env: Env) => Boolean(ttsKey(env)) && num(env.DAILY_SPEECH_CHARS, 40000) > 0 && env.DAILY_SPEECH_CHARS !== "0";
+
+async function handleVoiceStatus(request: Request, env: Env): Promise<Response> {
+  const user = await requireRole(request, env, "student");
+  if (!user) return json(request, env, { error: "Please log in again." }, 401);
+  return json(request, env, { stt: Boolean(env.STT_API_KEY), tts: ttsOn(env), voices: ttsOn(env) ? TTS_VOICES : [] });
+}
+
+async function handleSpeak(request: Request, env: Env): Promise<Response> {
+  const started = Date.now();
+  const user = await requireRole(request, env, "student");
+  if (!user) return json(request, env, { error: "Please log in again." }, 401);
+  const apiKey = ttsKey(env);
+  if (!apiKey || !ttsOn(env)) return json(request, env, { error: "The AI voice isn't set up." }, 501);
+  const body = await readJson(request);
+  const voice = String(body?.voice ?? "") as TtsVoice;
+  const text = cleanForTts(String(body?.text ?? ""));
+  if (!TTS_VOICES.includes(voice) || !text || text.length > MAX_TTS_CHARS) return json(request, env, { error: "Bad request." }, 400);
+
+  const countKey = `tts:${user.sub}:${ukDay()}`;
+  const used = Number((await env.TUTOR_KV.get(countKey)) ?? 0) || 0;
+  if (used + text.length > num(env.DAILY_SPEECH_CHARS, 40000)) return json(request, env, { error: "limit" }, 429);
+  await env.TUTOR_KV.put(countKey, String(used + text.length), { expirationTtl: 60 * 60 * 48 });
+
+  const target = {
+    baseUrl: env.TTS_BASE_URL || "https://api.groq.com/openai/v1",
+    model: env.TTS_MODEL || "canopylabs/orpheus-v1-english",
+    apiKey,
+  };
+  try {
+    const audio = await synthesize(target, text, voice);
+    // Diagnostics only: never the words.
+    console.log(`tts model=${target.model} voice=${voice} chars=${text.length} bytes=${audio.byteLength} ms=${Date.now() - started}`);
+    return new Response(audio, { headers: { "Content-Type": "audio/wav", "Cache-Control": "no-store", ...corsHeaders(request, env) } });
+  } catch (err) {
+    console.log(`tts error model=${target.model} ms=${Date.now() - started} ${err instanceof Error ? err.message : "unknown"}`);
+    return json(request, env, { error: "The AI voice isn't available right now." }, 502);
+  }
+}
+
 async function handleUsage(request: Request, env: Env): Promise<Response> {
   const user = await requireRole(request, env, "student");
   if (!user) return json(request, env, { error: "Please log in again." }, 401);
@@ -697,6 +754,10 @@ export default {
           return await handleTranscribeStatus(request, env);
         case "POST /api/transcribe":
           return await handleTranscribe(request, env, url);
+        case "GET /api/voice":
+          return await handleVoiceStatus(request, env);
+        case "POST /api/speak":
+          return await handleSpeak(request, env);
         case "GET /api/usage":
           return await handleUsage(request, env);
         case "POST /api/parent/login":

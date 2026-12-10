@@ -49,3 +49,8 @@ MAX_TOKENS_EXAM_MARK = "1500"   # marking the 3 answers
 STT_BASE_URL = "https://api.groq.com/openai/v1"
 STT_MODEL = "whisper-large-v3-turbo"   # fast and cheap; "whisper-large-v3" is slightly more accurate but slower
 DAILY_TRANSCRIBE_LIMIT = "400"         # voice answers per student per day
+
+# --- Voice: the tutor's AI voice (Orpheus on Groq, same key as above) ---
+TTS_BASE_URL = "https://api.groq.com/openai/v1"
+TTS_MODEL = "canopylabs/orpheus-v1-english"
+DAILY_SPEECH_CHARS = "40000"   # characters read aloud per day (~$0.90 at most); "0" switches the AI voice off

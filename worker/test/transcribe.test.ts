@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
-import { cleanTranscript, vocabularyPrompt } from "../src/transcribe";
+import { cleanForTts, cleanTranscript, vocabularyPrompt } from "../src/transcribe";
 import { findSyllabus, findTopic } from "../../syllabus/index";
 import { makeCtx, makeEnv } from "./helpers";
 
@@ -112,5 +112,59 @@ describe("/api/transcribe", () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 500 })));
     const res = await call(env, PATH, { method: "POST", token, type: "audio/webm", body: audio() });
     expect(res.status).toBe(502);
+  });
+});
+
+describe("AI voice (/api/speak)", () => {
+  const speak = (env: ReturnType<typeof makeEnv>, token: string, body: unknown) =>
+    call(env, "/api/speak", { method: "POST", token, type: "application/json", body: JSON.stringify(body) });
+
+  it("removes square brackets, which Orpheus reads as stage directions", () => {
+    expect(cleanForTts("Explain why. [4]")).toBe("Explain why. (4 marks)");
+    expect(cleanForTts("Hello [name], ok")).toBe("Hello name, ok");
+  });
+
+  it("says which voice features are on", async () => {
+    const on = makeEnv({ STT_API_KEY: "gsk-test" });
+    const status = (await (await call(on, "/api/voice", { token: await login(on) })).json()) as { stt: boolean; tts: boolean; voices: string[] };
+    expect(status.stt).toBe(true);
+    expect(status.tts).toBe(true);
+    expect(status.voices).toContain("hannah");
+    const off = makeEnv({ STT_API_KEY: "gsk-test", DAILY_SPEECH_CHARS: "0" });
+    expect(((await (await call(off, "/api/voice", { token: await login(off) })).json()) as { tts: boolean }).tts).toBe(false);
+  });
+
+  it("returns WAV audio from Groq for up to 200 characters with a known voice", async () => {
+    const env = makeEnv({ STT_API_KEY: "gsk-test" });
+    const token = await login(env);
+    const fetchMock = vi.fn(async () => new Response(new Uint8Array([82, 73, 70, 70]), { headers: { "Content-Type": "audio/wav" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const res = await speak(env, token, { text: "Good. Why is that? [2]", voice: "hannah" });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Type")).toBe("audio/wav");
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(new Uint8Array([82, 73, 70, 70]));
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("https://api.groq.com/openai/v1/audio/speech");
+    expect(JSON.parse(init.body as string)).toEqual({
+      model: "canopylabs/orpheus-v1-english",
+      input: "Good. Why is that? (2 marks)",
+      voice: "hannah",
+      response_format: "wav",
+    });
+    expect((await speak(env, token, { text: "x".repeat(201), voice: "hannah" })).status).toBe(400);
+    expect((await speak(env, token, { text: "Hi", voice: "siri" })).status).toBe(400);
+  });
+
+  it("stops at the daily character allowance", async () => {
+    const env = makeEnv({ STT_API_KEY: "gsk-test", DAILY_SPEECH_CHARS: "30" });
+    const token = await login(env);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(new Uint8Array([1]))));
+    expect((await speak(env, token, { text: "Twenty characters ok", voice: "troy" })).status).toBe(200);
+    expect((await speak(env, token, { text: "Twenty characters no", voice: "troy" })).status).toBe(429);
+  });
+
+  it("needs the key", async () => {
+    const env = makeEnv();
+    expect((await speak(env, await login(env), { text: "Hi", voice: "troy" })).status).toBe(501);
   });
 });

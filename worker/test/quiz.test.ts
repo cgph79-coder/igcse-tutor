@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
-import { bankKey, buildRound, parseQuestions, parseVerdicts, shuffleOptions, validateQuestion, type McqQuestion } from "../src/quiz";
+import { addToBank, bankKey, buildRound, dedupeCards, nearDuplicate, parseQuestions, parseVerdicts, readBank, shuffleOptions, validateQuestion, type McqQuestion } from "../src/quiz";
 import { makeCtx, makeEnv, MemoryKV, sseBody } from "./helpers";
 
 const ORIGIN = "https://site.example";
@@ -198,5 +198,45 @@ describe("POST /api/quiz-questions", () => {
     expect(res.status).toBe(200);
     expect(((await res.json()) as { source: string }).source).toBe("bank");
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("near-duplicate cards (F4)", () => {
+  const card = (q: string, answer: string, level: 1 | 2 | 3 = 1): McqQuestion => ({
+    q,
+    options: [answer, "x1", "x2", "x3"],
+    answer: 0,
+    explain: "",
+    level,
+  });
+
+  it("spots the same question asked in different words", () => {
+    expect(nearDuplicate(card("f(x) = 2x + 3. Find f(2).", "7"), card("Given f(x) = 2x + 3, what is the value of f(2)?", "7"))).toBe(true);
+    expect(nearDuplicate(card("In which year was the Treaty of Versailles signed?", "1919"), card("When was the Treaty of Versailles signed?", "1919"))).toBe(true);
+  });
+
+  it("keeps questions that differ in what they ask", () => {
+    expect(nearDuplicate(card("f(x) = 2x + 3. Find f(2).", "7"), card("f(x) = 2x + 3. Find f(5).", "13"))).toBe(false);
+    expect(nearDuplicate(card("What is the domain of f(x) = 1/x?", "x ≠ 0"), card("What is the range of f(x) = x²?", "f(x) ≥ 0"))).toBe(false);
+    expect(nearDuplicate(card("f(x) = 2x + 3. Find f⁻¹(x).", "(x − 3)/2"), card("f(x) = 2x + 3. Find f(2).", "7"))).toBe(false);
+  });
+
+  it("dedupes a list, keeping the first", () => {
+    const a = card("f(x) = 2x + 3. Find f(2).", "7");
+    const b = card("Given f(x) = 2x + 3, find f(2).", "7");
+    const c = card("f(x) = x². Find f(3).", "9");
+    expect(dedupeCards([a, b, c])).toEqual([a, c]);
+  });
+
+  it("never saves near-copies in the bank, and clears ones already there", async () => {
+    const kv = new MemoryKV();
+    const key = bankKey("0606", null, "functions");
+    const a = card("f(x) = 2x + 3. Find f(2).", "7");
+    const b = card("Given f(x) = 2x + 3, what is f(2)?", "7");
+    await kv.put(key, JSON.stringify([a, b]));
+    expect(await readBank(kv as unknown as KVNamespace, key)).toHaveLength(1);
+    await addToBank(kv as unknown as KVNamespace, key, [card("Given f(x) = 2x + 3, work out f(2).", "7"), card("f(x) = x². Find f(3).", "9")]);
+    const saved = JSON.parse(kv.store.get(key)!.value) as McqQuestion[];
+    expect(saved.map((q) => q.q)).toEqual(["f(x) = 2x + 3. Find f(2).", "f(x) = x². Find f(3)."]);
   });
 });

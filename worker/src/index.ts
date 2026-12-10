@@ -91,6 +91,7 @@ import {
   readBank,
   shouldServeFromBank,
   shuffleOptions,
+  dedupeCards,
   type McqQuestion,
 } from "./quiz";
 import { findSyllabus, findTopic } from "../../syllabus/index";
@@ -385,7 +386,11 @@ async function handleQuizQuestions(request: Request, env: Env): Promise<Response
   const count = Math.min(15, Math.max(5, Math.round(Number(body.count) || 10)));
   // Career runs ask for one level of card; otherwise a round gets harder as it goes.
   const level = [1, 2, 3].includes(Number(body.level)) ? (Number(body.level) as 1 | 2 | 3) : null;
-  const round = (pool: McqQuestion[]) => (level ? buildLevelRound(pool, count, level) : buildRound(pool, count));
+  // Never two versions of the same question in one round.
+  const round = (pool: McqQuestion[]) => {
+    const unique = dedupeCards(pool);
+    return level ? buildLevelRound(unique, count, level) : buildRound(unique, count);
+  };
 
   const key = bankKey(syllabus.code, tier, found.topic.id);
   const bank = await readBank(env.TUTOR_KV, key);
@@ -423,7 +428,7 @@ async function handleQuizQuestions(request: Request, env: Env): Promise<Response
   let tokens = (result.promptTokens ?? estimateTokens(system)) + (result.completionTokens ?? estimateTokens(result.text));
 
   // Second pass: have the model check every card; only cards it explicitly passes are kept and saved.
-  let fresh: McqQuestion[] = written;
+  let fresh: McqQuestion[] = dedupeCards(written);
   let checked = false;
   if (written.length) {
     const checkPrompt = buildCheckPrompt({ syllabus, section: found.section, topic: found.topic, tier }, written);
@@ -434,7 +439,7 @@ async function handleQuizQuestions(request: Request, env: Env): Promise<Response
         tokens += (check.promptTokens ?? estimateTokens(checkPrompt)) + (check.completionTokens ?? estimateTokens(check.text));
         const passed = parseVerdicts(check.text, written.length);
         if (passed) {
-          fresh = written.filter((_, i) => passed.has(i));
+          fresh = dedupeCards(written.filter((_, i) => passed.has(i)));
           checked = true;
         }
       } else {

@@ -7,6 +7,8 @@ import { el, initTheme } from "./ui";
 import { startUpdateCheck } from "./update-check";
 import { cleanCareer, coverage, examPasses, followUps, nextRankNeeds, rankOf } from "../../shared/career";
 import { cleanProgress, emptyProgress, summarize } from "../../shared/progress";
+import { cleanAssignments } from "../../shared/assignments";
+import { assignmentsPanel } from "./assignments-view";
 import { findSyllabus, findTopic } from "../../syllabus/index";
 import { EXAM_DATE } from "./config";
 
@@ -33,6 +35,8 @@ interface SessionsResponse {
   career?: unknown;
   /** Study progress (sessions and marks per topic); missing on older Worker deploys. */
   progress?: unknown;
+  /** Wolsey Hall marked assignments; missing on older Worker deploys. */
+  assignments?: unknown;
   usageToday: { requests: number; tokens: number };
   limits: { requests: number; tokens: number };
   retentionDays: number;
@@ -141,7 +145,16 @@ async function showList() {
             `${data.usageToday.tokens.toLocaleString()} of ${data.limits.tokens.toLocaleString()} tokens. ` +
             `Logs are kept for ${data.retentionDays} days.`),
       ),
-      ...progressSection(data.progress, data.career),
+      ...progressSection(data.progress, data.career, data.assignments),
+      el("h2", {}, "Wolsey Hall marked work"),
+      assignmentsPanel({
+        base: "/api/parent",
+        token: () => token,
+        onAuthLost: () => {
+          setToken(null);
+          showLogin();
+        },
+      }),
       ...(data.focus ? focusSection(data.focus) : []),
       ...careerSection(data.career),
       feedbackBox,
@@ -169,12 +182,13 @@ async function showList() {
 
 /** The Dispatches career: rank, coverage per subject and topics needing a follow-up. */
 /** Per subject: coverage, this week's spoken explanation, recent marks, strengths and areas to develop. */
-function progressSection(rawProgress: unknown, rawCareer: unknown): HTMLElement[] {
+function progressSection(rawProgress: unknown, rawCareer: unknown, rawAssignments: unknown): HTMLElement[] {
   const progress = cleanProgress(rawProgress) ?? emptyProgress();
   const career = cleanCareer(rawCareer);
-  if (!Object.keys(progress.topics).length && !career) return [];
+  const assignments = cleanAssignments(rawAssignments);
+  if (!Object.keys(progress.topics).length && !career && !assignments.length) return [];
   const pct = (x: number) => `${Math.round(x * 100)}%`;
-  const cards = summarize(progress, career).map((sm) =>
+  const cards = summarize(progress, career, new Date(), {}, assignments).map((sm) =>
     el("div", { class: "card subject-card" },
       el("div", { class: "subject-head" },
         el("strong", {}, sm.subject),
@@ -195,7 +209,7 @@ function progressSection(rawProgress: unknown, rawCareer: unknown): HTMLElement[
     el("h2", {}, "Progress by subject"),
     ...cards,
     el("p", { class: "meta" },
-      "Marks come from the tutor (Practise, quizzes, Mark my answer, Explain it), the Arcade and Dispatches. " +
+      "Marks come from the tutor (Practise, quizzes, Mark my answer, Explain it), the Arcade, Dispatches and Wolsey Hall marked work (which counts double). " +
       "Strengths are topics at 75%+ (at least twice), areas to develop are below 60%. A spoken explanation is an Explain it session he answered out loud and the tutor marked; the target is at least one per subject each week."),
   ];
 }

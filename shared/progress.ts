@@ -11,6 +11,7 @@
  */
 import { SYLLABUSES, type Syllabus } from "../syllabus/index";
 import type { Career } from "./career";
+import { topicMarks, type Assignment } from "./assignments";
 
 export interface ScoreRecord {
   at: string;
@@ -180,15 +181,25 @@ function visibleTopics(s: Syllabus, tier: string | null) {
 
 /**
  * The per-subject picture. `tiers` gives the tier chosen per subject (Core/Extended), if any.
- * The career adds Dispatches runs and Editor's desk marks as evidence.
+ * The career adds Dispatches runs and Editor's desk marks as evidence; Wolsey Hall marked
+ * assignments add their marks (counted twice: they are real teacher assessments).
  */
 export function summarize(
   progress: ProgressData,
   career: Career | null,
   now = new Date(),
   tiers: Record<string, string | null> = {},
+  assignments: Assignment[] = [],
 ): SubjectSummary[] {
   const monday = weekStart(now).getTime();
+  // Wolsey Hall marks per topic: { at, got, max } (and which assignment, for suggestions).
+  const whMarks = new Map<string, Array<{ at: string; got: number; max: number; title: string }>>();
+  for (const a of assignments) {
+    for (const m of topicMarks(a)) {
+      const key = `${a.code}:${m.topicId}`;
+      whMarks.set(key, [...(whMarks.get(key) ?? []), { at: a.returned, got: m.got, max: m.max, title: a.title }]);
+    }
+  }
   return SYLLABUSES.map((s) => {
     const stats: TopicStat[] = visibleTopics(s, tiers[s.code] ?? null).map((topic) => {
       const key = `${s.code}:${topic.id}`;
@@ -198,8 +209,12 @@ export function summarize(
       // A Dispatches run counts as one mark at its last score; an Editor's desk best as another.
       if (c && c.runs > 0) marks.push({ at: c.last, got: c.lastScore, max: 1 });
       if (c?.exam !== undefined) marks.push({ at: c.last, got: c.exam, max: 1 });
+      const wh = whMarks.get(key) ?? [];
+      for (const m of wh) marks.push(m, m);
       marks.sort((x, y) => x.at.localeCompare(y.at));
-      const dates = [p?.lastStudied, c && c.runs > 0 ? c.last : undefined].filter((d): d is string => Boolean(d) && d! > "1971");
+      const dates = [p?.lastStudied, c && c.runs > 0 ? c.last : undefined, ...wh.map((m) => m.at)].filter(
+        (d): d is string => Boolean(d) && d! > "1971",
+      );
       return {
         code: s.code,
         topicId: topic.id,
@@ -232,17 +247,36 @@ export function summarize(
       .filter((t) => daysSince(t.lastStudied) >= 21)
       .sort((a, b) => (a.lastStudied ?? "").localeCompare(b.lastStudied ?? ""))[0];
     const staleWeeks = stale ? `not revisited for ${Math.floor(daysSince(stale.lastStudied) / 7)} weeks` : "";
+    // Wolsey Hall feedback not yet worked on: marks lost on a topic he hasn't studied in the app since.
+    const whDue = stats
+      .map((t) => {
+        const latest = (whMarks.get(`${s.code}:${t.topicId}`) ?? []).sort((a, b) => a.at.localeCompare(b.at)).at(-1);
+        const studied = progress.topics[`${s.code}:${t.topicId}`]?.lastStudied ?? "";
+        return latest && latest.got / latest.max < 0.8 && studied < latest.at ? { t, latest } : null;
+      })
+      .filter((x): x is NonNullable<typeof x> => Boolean(x))
+      .sort((a, b) => a.latest.got / a.latest.max - b.latest.got / b.latest.max)[0];
+    const whNote = whDue ? `Wolsey Hall ${whDue.latest.title}: ${whDue.latest.got}/${whDue.latest.max} here` : "";
     if (spokenThisWeek < SPOKEN_PER_WEEK) {
       // Best recall practice: explain a topic from a while ago; otherwise the latest one studied.
       const recent = [...started].sort((a, b) => (b.lastStudied ?? "").localeCompare(a.lastStudied ?? ""))[0];
       const pick = stale ?? recent;
       if (pick) {
-        const why = pick === stale ? ` (${staleWeeks})` : "";
+        const why = whDue?.t.topicId === pick.topicId ? ` (${whNote})` : pick === stale ? ` (${staleWeeks})` : "";
         add({ code: s.code, topicId: pick.topicId, title: pick.title, mode: "explain", reason: `This week's spoken explanation${why}` });
       } else if (stats[0]) {
         // Nothing studied yet: he can't explain a topic he hasn't met, so learn one first.
         add({ code: s.code, topicId: stats[0].topicId, title: stats[0].title, mode: "learn", reason: "Start here, then explain it out loud this week" });
       }
+    }
+    if (whDue) {
+      add({
+        code: s.code,
+        topicId: whDue.t.topicId,
+        title: whDue.t.title,
+        mode: "practise",
+        reason: `${whNote}, so go over the feedback`,
+      });
     }
     const weakDue = develop.find((t) => daysSince(t.lastStudied) >= 2);
     if (weakDue) add({ code: s.code, topicId: weakDue.topicId, title: weakDue.title, mode: "practise", reason: `${Math.round(weakDue.performance! * 100)}% last time: practise it again` });

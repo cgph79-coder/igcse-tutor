@@ -1,13 +1,15 @@
 /** In-memory stand-ins for Cloudflare KV and ExecutionContext. */
 export class MemoryKV {
+  // Binary values (PDFs) are stored as-is; tests read text values as strings.
   store = new Map<string, { value: string; metadata?: unknown }>();
-  async get(key: string, type?: "json" | "text") {
+  async get(key: string, type?: "json" | "text" | "arrayBuffer") {
     const v = this.store.get(key);
     if (!v) return null;
+    if (type === "arrayBuffer") return v.value as unknown as ArrayBuffer;
     return type === "json" ? JSON.parse(v.value) : v.value;
   }
-  async put(key: string, value: string, opts?: { metadata?: unknown }) {
-    this.store.set(key, { value, metadata: opts?.metadata });
+  async put(key: string, value: string | ArrayBuffer, opts?: { metadata?: unknown }) {
+    this.store.set(key, { value: value as string, metadata: opts?.metadata });
   }
   async delete(key: string) {
     this.store.delete(key);

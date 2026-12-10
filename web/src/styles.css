@@ -551,3 +551,33 @@ label.check input { width: 18px; height: 18px; accent-color: var(--accent); }
   border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font-size: 14px;
 }
 .next-btn:hover, .next-btn:focus-visible { border-color: var(--accent); }
+
+/* ---- Wolsey Hall marked work ---- */
+.wh-panel { display: grid; gap: 10px; }
+.wh-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.wh-add { padding: 0 18px; }
+.wh-queue, .wh-list { display: grid; gap: 0; }
+.wh-review { display: grid; gap: 10px; }
+.wh-done { border-color: var(--accent); }
+.wh-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; align-items: end; }
+@media (max-width: 520px) { .wh-row { grid-template-columns: 1fr; } }
+.wh-num {
+  width: 4.5em; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); min-height: 36px;
+}
+input[type="date"], .wh-text {
+  width: 100%; padding: 9px 10px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface); min-height: 42px;
+}
+.wh-text { resize: vertical; }
+.wh-questions { margin: 8px 0 0; padding-left: 1.1em; display: grid; gap: 8px; font-size: 14px; }
+.wh-q { display: grid; gap: 4px; }
+.wh-q select { min-height: 36px; padding: 6px 8px; font-size: 13px; }
+.wh-card summary { cursor: pointer; display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; }
+.wh-card summary .meta { grid-column: 1 / -1; }
+.wh-card[open] { display: grid; gap: 8px; }
+.wh-mark { font-weight: 600; color: var(--accent); white-space: nowrap; }
+.wh-subject { font-size: 15px; margin: 14px 0 8px; }
+.wh-overall { margin: 0; padding: 8px 12px; border-left: 3px solid var(--accent); background: var(--surface-2); border-radius: 6px; font-size: 14px; white-space: pre-wrap; }
+.wh-error { color: var(--danger); margin: 0; font-size: 14px; }
+.wh-error:empty { display: none; }
+.wh-review, .wh-card { overflow-wrap: anywhere; }
+.wh-review > *, .wh-row > * { min-width: 0; }

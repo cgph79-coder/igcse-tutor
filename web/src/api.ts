@@ -29,7 +29,7 @@ export class ApiError extends Error {
   }
 }
 
-async function errorFrom(res: Response): Promise<ApiError> {
+export async function errorFrom(res: Response): Promise<ApiError> {
   let body: { error?: string; message?: string } = {};
   try {
     body = await res.json();

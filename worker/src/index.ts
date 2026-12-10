@@ -17,10 +17,16 @@
  *   GET  /api/voice                 → { stt, tts, voices } (which server voice features are on)
  *   POST /api/speak                 { text, voice } → audio/wav (the tutor's AI voice, ≤ 200 characters)
  *   POST /api/transcribe?code=…&topicId=…  audio body → { text } (voice answers; audio never stored)
+ *   GET  /api/assignments           → { assignments, reading } (Wolsey Hall marked work; reading = AI reading is set up)
+ *   POST /api/assignments/read      { code, pages, text, paperTotal?, module? } → { draft } (marks and comments read from the pages)
+ *   POST /api/assignments/save      form: assignment (JSON), pdf (file) → { assignment, assignments } (PDF kept as evidence)
+ *   GET  /api/assignments/pdf?id=…  → the stored PDF
+ *   POST /api/assignments/delete    { id } → { assignments }
  *   GET  /api/usage                 today's usage for the student
  *   POST /api/parent/login          { password }  → { token }   (parent)
  *   GET  /api/parent/sessions       list session logs
  *   GET  /api/parent/session?key=…  one session log
+ *   …/api/parent/assignments…       the same five assignment routes, for the parent (acting for the student)
  *   GET  /api/parent/feedback       in-app feedback, newest first
  *   POST /api/parent/feedback/done  { id } → remove one feedback item (once it's in the log)
  *   GET  /api/health
@@ -46,6 +52,19 @@ import { cleanBlocks, getFocusDays, recordFocusBlocks } from "./focus";
 import { deleteFeedback, listFeedback, saveFeedback } from "./feedback";
 import { getCareer, saveCareer } from "./career";
 import { getProgress, saveProgress } from "./progress";
+import {
+  buildReadPrompt,
+  isPdf,
+  deleteAssignment,
+  getAssignmentPdf,
+  listAssignments,
+  MAX_PAGE_CHARS,
+  MAX_PAGES,
+  MAX_PDF_BYTES,
+  parseReadResult,
+  saveAssignment,
+} from "./assignments";
+import { cleanAssignment, feedbackForTopic, latestOverall } from "../../shared/assignments";
 import {
   buildExamPrompt,
   buildMarkPrompt,
@@ -267,7 +286,13 @@ async function handleChat(request: Request, env: Env, ctx: ExecutionContext): Pr
     return json(request, env, { error: "Photo checking isn't switched on yet. Please type your answer instead, or ask a parent to set it up." }, 400);
   }
 
+  // His Wolsey Hall tutor's feedback on this topic, so the tutor can check he's acted on it.
+  const assignments = await listAssignments(env.TUTOR_KV, user.sub).catch(() => []);
+  const teacherFeedback = feedbackForTopic(assignments, syllabus.code, found.topic.id);
+  const overall = latestOverall(assignments, syllabus.code);
   const system = buildSystemPrompt({
+    teacherFeedback,
+    teacherOverall: overall ? `${overall.title}: ${overall.text.slice(0, 600)}` : undefined,
     syllabus,
     section: found.section,
     topic: found.topic,
@@ -696,20 +721,156 @@ async function handleUsage(request: Request, env: Env): Promise<Response> {
   });
 }
 
+// ---------- Wolsey Hall marked assignments ----------
+
+/** The student's own routes act on their user; the parent's act for the student. */
+async function assignmentUser(request: Request, env: Env, role: Role): Promise<string | null> {
+  const payload = await requireRole(request, env, role);
+  return payload ? (role === "parent" ? STUDENT_ID : payload.sub) : null;
+}
+
+async function handleAssignments(request: Request, env: Env, url: URL, role: Role, action: string): Promise<Response> {
+  const who = await assignmentUser(request, env, role);
+  if (!who) return json(request, env, { error: role === "parent" ? "Please log in." : "Please log in again." }, 401);
+  const kv = env.TUTOR_KV;
+
+  if (action === "list" && request.method === "GET") {
+    return json(request, env, { assignments: await listAssignments(kv, who), reading: Boolean(visionTarget(env)) });
+  }
+  if (action === "pdf" && request.method === "GET") {
+    const id = url.searchParams.get("id") ?? "";
+    const a = (await listAssignments(kv, who)).find((x) => x.id === id);
+    const pdf = a && (await getAssignmentPdf(kv, who, id));
+    if (!a || !pdf) return json(request, env, { error: "Not found." }, 404);
+    return new Response(pdf, {
+      headers: {
+        "Content-Type": "application/pdf",
+        "Content-Disposition": `inline; filename="${a.fileName.replace(/[^\w .()[\]-]/g, "_")}"`,
+        "Cache-Control": "no-store",
+        ...corsHeaders(request, env),
+      },
+    });
+  }
+  if (request.method !== "POST") return json(request, env, { error: "Not found." }, 404);
+  const blocked = parseBlockedTerms(env.BLOCKED_TERMS);
+  const clean = (t: string) => stripPii(t, blocked).text;
+
+  if (action === "save") {
+    // A form upload, so the PDF arrives as a file and needs no decoding.
+    if (Number(request.headers.get("Content-Length") ?? 0) > MAX_PDF_BYTES + 200_000) {
+      return json(request, env, { error: "That PDF is too large to keep (over 20 MB)." }, 413);
+    }
+    let form: FormData;
+    try {
+      form = await request.formData();
+    } catch {
+      return json(request, env, { error: "Bad request." }, 400);
+    }
+    const file = form.get("pdf");
+    let raw: unknown = null;
+    try {
+      raw = JSON.parse(String(form.get("assignment") ?? ""));
+    } catch {
+      /* handled below */
+    }
+    const a = cleanAssignment(raw);
+    const pdf = file && typeof file !== "string" ? await file.arrayBuffer() : null;
+    if (!a || !pdf || !isPdf(pdf)) return json(request, env, { error: "That doesn't look like a marked assignment PDF." }, 400);
+    if (pdf.byteLength > MAX_PDF_BYTES) return json(request, env, { error: "That PDF is too large to keep (over 20 MB)." }, 413);
+    const saved = {
+      ...a,
+      ...(a.overall ? { overall: clean(a.overall) } : {}),
+      uploaded: new Date().toISOString(),
+      pdfBytes: pdf.byteLength,
+      addedBy: role === "parent" ? ("parent" as const) : ("student" as const),
+    };
+    const assignments = await saveAssignment(kv, who, saved, pdf);
+    return json(request, env, { assignment: saved, assignments });
+  }
+
+  const body = await readJson(request);
+  if (!body) return json(request, env, { error: "Bad request." }, 400);
+
+  if (action === "delete") {
+    return json(request, env, { assignments: await deleteAssignment(kv, who, String(body.id ?? "")) });
+  }
+
+  if (action === "read") {
+    const target = visionTarget(env);
+    if (!target) return json(request, env, { error: "Reading marked work needs photo checking switched on (the LLM_VISION_API_KEY secret)." }, 501);
+    const syllabus = findSyllabus(String(body.code ?? ""));
+    const pages = Array.isArray(body.pages) ? body.pages : [];
+    const ok = pages.length > 0 && pages.length <= MAX_PAGES &&
+      pages.every((p) => typeof p === "string" && p.startsWith("data:image/jpeg;base64,") && p.length <= MAX_PAGE_CHARS);
+    if (!syllabus || !ok) return json(request, env, { error: "Bad request." }, 400);
+
+    const countKey = `whread:${who}:${ukDay()}`;
+    const used = Number((await kv.get(countKey)) ?? 0) || 0;
+    if (used >= num(env.DAILY_ASSIGNMENT_READS, 40)) {
+      return json(request, env, { error: "That's the most marked assignments that can be read today. Please carry on tomorrow." }, 429);
+    }
+    await kv.put(countKey, String(used + 1), { expirationTtl: 60 * 60 * 48 });
+
+    const paperTotal = Number(body.paperTotal) > 0 ? Number(body.paperTotal) : null;
+    const module = typeof body.module === "string" ? body.module.slice(0, 80) : null;
+    const typed = clean(String(body.text ?? "")).slice(0, 15000);
+    const messages: LlmMessage[] = [
+      { role: "system", content: buildReadPrompt(syllabus, paperTotal, module) },
+      {
+        role: "user",
+        content: [
+          { type: "text", text: `Typed text of the question paper:\n${typed || "(none)"}\n\nThe marked pages follow, in order.` },
+          ...(pages as string[]).map((url) => ({ type: "image_url" as const, image_url: { url } })),
+        ],
+      },
+    ];
+    const started = Date.now();
+    let upstream: Response;
+    try {
+      upstream = await callLlm(target, messages, num(env.MAX_TOKENS_ASSIGNMENT, 5000));
+    } catch {
+      return json(request, env, { error: "The reading service couldn't be reached. Please try again in a moment." }, 502);
+    }
+    if (!upstream.ok || !upstream.body) {
+      console.log(`LLM assignment error model=${target.model} ${await describeError(upstream)}`);
+      return json(request, env, { error: "Couldn't read the marking right now. Please try again in a moment." }, 502);
+    }
+    const result = await readOpenAiStream(upstream.body, () => {});
+    const draft = parseReadResult(syllabus.code, result.text);
+    // Diagnostics only: never the content.
+    console.log(
+      `assignment read model=${target.model} pages=${pages.length} prompt=${result.promptTokens ?? "?"} ` +
+        `completion=${result.completionTokens ?? "?"} questions=${draft?.questions.length ?? 0} ms=${Date.now() - started}`,
+    );
+    if (!draft) return json(request, env, { error: "Couldn't make out the marking on that one. Please try again." }, 502);
+    return json(request, env, {
+      draft: {
+        ...draft,
+        questions: draft.questions.map((q) => (q.comment ? { ...q, comment: clean(q.comment) } : q)),
+        wentWell: draft.wentWell.map(clean),
+        toImprove: draft.toImprove.map(clean),
+      },
+    });
+  }
+  return json(request, env, { error: "Not found." }, 404);
+}
+
 async function handleParentSessions(request: Request, env: Env): Promise<Response> {
   if (!(await requireRole(request, env, "parent"))) return json(request, env, { error: "Please log in." }, 401);
-  const [sessions, usage, focus, career, progress] = await Promise.all([
+  const [sessions, usage, focus, career, progress, assignments] = await Promise.all([
     listLogs(env.TUTOR_KV),
     getUsage(env.TUTOR_KV, STUDENT_ID),
     getFocusDays(env.TUTOR_KV, STUDENT_ID, 14),
     getCareer(env.TUTOR_KV, STUDENT_ID),
     getProgress(env.TUTOR_KV, STUDENT_ID),
+    listAssignments(env.TUTOR_KV, STUDENT_ID),
   ]);
   return json(request, env, {
     sessions,
     focus,
     career,
     progress,
+    assignments,
     usageToday: usage,
     limits: { requests: num(env.DAILY_REQUEST_LIMIT, 150), tokens: num(env.DAILY_TOKEN_LIMIT, 400000) },
     retentionDays: num(env.LOG_RETENTION_DAYS, 90),
@@ -740,6 +901,8 @@ export default {
     }
 
     try {
+      const wh = /^\/api\/(parent\/)?assignments(?:\/(read|save|pdf|delete))?$/.exec(url.pathname);
+      if (wh) return await handleAssignments(request, env, url, wh[1] ? "parent" : "student", wh[2] ?? "list");
       switch (`${request.method} ${url.pathname}`) {
         case "GET /api/health":
           return json(request, env, { ok: true });

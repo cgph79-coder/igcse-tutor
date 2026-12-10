@@ -108,7 +108,7 @@ function updateMic() {
   micBtn.textContent = on ? "■" : "🎤";
   micBtn.setAttribute("aria-label", on ? "Stop listening" : "Talk instead of typing");
   micBtn.title = on ? "Stop listening" : "Talk instead of typing";
-  if (textarea) textarea.placeholder = on ? "Listening… pause when you've finished" : composerPlaceholder();
+  if (textarea) textarea.placeholder = on ? "Listening…" : composerPlaceholder();
 }
 
 function startListening() {
@@ -410,8 +410,8 @@ function emptyState() {
   const hint: Record<Mode, string> = {
     learn: "I'll explain step by step and check you've got it.",
     explain: canListen
-      ? "You're the one explaining. I'll ask you to explain an idea out loud, like in class, then ask follow-up questions and give you feedback. Tap 🎤 to talk; my replies are read aloud and shown here. (Your phone's speech service turns your voice into text.)"
-      : "You're the one explaining. I'll ask you to explain an idea, like in class, then ask follow-up questions and give you feedback. (Talking isn't supported in this browser, so type your answers. Try Chrome or Safari to talk.)",
+      ? "You're the one explaining. I'll ask you to explain an idea out loud, like in class, then ask follow-up questions and give you feedback. Stuck? Say \"I don't get it\" or tap 🤔 and I'll teach it first. Tap 🎤 to talk; my replies are read aloud and shown here. (Your phone's speech service turns your voice into text.)"
+      : "You're the one explaining. I'll ask you to explain an idea, like in class, then ask follow-up questions and give you feedback. Stuck? Tap 🤔 and I'll teach it first. (Talking isn't supported in this browser, so type your answers. Try Chrome or Safari to talk.)",
     practise: "I'll set an original exam-style question, then mark your answer.",
     mark: "Paste or photograph the question (with marks, e.g. [4]) and your answer, and I'll mark it like an examiner. Tap 📎 to add a photo or file.",
     quiz: "Quick-fire recall questions — answer them all in one go.",
@@ -489,8 +489,18 @@ function autosize() {
 
 /** Read-aloud and hands-free switches (Explain it mode). */
 function voiceBar() {
-  if (state.mode !== "explain" || (!canSpeak && !canListen)) return null;
-  const bar = el("div", { class: "voice-bar", role: "group", "aria-label": "Voice settings" });
+  if (state.mode !== "explain") return null;
+  const bar = el("div", { class: "voice-bar", role: "group", "aria-label": "Explain it options" });
+  // Saying "I don't get it" also works; this button makes asking for help one tap.
+  const help = el("button", { type: "button", class: "voice-toggle help-btn", title: "Ask the tutor to teach the idea first" }, "🤔 Help me understand");
+  help.addEventListener("click", () => {
+    primeSpeech();
+    listener?.abort();
+    listener = null;
+    updateMic();
+    send("I don't understand this yet. Can you explain the idea to me first?");
+  });
+  bar.append(help);
   const toggle = (label: string, on: () => boolean, set: (v: boolean) => void) => {
     const b = el("button", { type: "button", class: "voice-toggle", "aria-pressed": String(on()) }, label);
     b.addEventListener("click", () => {

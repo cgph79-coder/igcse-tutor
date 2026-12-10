@@ -536,3 +536,18 @@ label.check input { width: 18px; height: 18px; accent-color: var(--accent); }
 }
 .mic-btn.listening { font-size: 20px; font-weight: 700; }
 @media (prefers-reduced-motion: reduce) { .voice-status.working::before { animation: none; } }
+
+/* ---- subject dashboard (Progress page and parent view) ---- */
+.subject-card { display: grid; gap: 6px; }
+.subject-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.spoken-chip {
+  font-size: 12px; padding: 2px 10px; border-radius: 999px; background: var(--warn-bg); color: var(--text); white-space: nowrap;
+}
+.spoken-chip.done { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.subject-row { display: grid; grid-template-columns: 88px 1fr; gap: 8px; font-size: 14px; }
+.next-list { display: grid; gap: 6px; margin-top: 4px; }
+.next-btn {
+  display: grid; gap: 2px; text-align: left; padding: 8px 12px; border-radius: 10px;
+  border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font-size: 14px;
+}
+.next-btn:hover, .next-btn:focus-visible { border-color: var(--accent); }

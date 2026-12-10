@@ -7,6 +7,8 @@
  *   POST /api/quiz-questions        { code, topicId, tier, count, level? } → { questions } (arcade games)
  *   GET  /api/career                → { career } (Dispatches career, progress only)
  *   POST /api/career                { career } → { career } merged with the stored copy
+ *   GET  /api/progress              → { progress } (sessions and marks per topic, progress only)
+ *   POST /api/progress              { progress } → { progress } merged with the stored copy
  *   POST /api/exam/start            { code, topicId, tier } → { runId, questions } (Editor's desk, topic at ★★★)
  *   POST /api/exam/mark             { runId, answers } → { results, got, max }
  *   POST /api/focus                 { blocks: [{ at, minutes, code }] } → { saved } (study timer)
@@ -43,6 +45,7 @@ import { assessSafety, HIGH_RISK_REPLY } from "./safety";
 import { cleanBlocks, getFocusDays, recordFocusBlocks } from "./focus";
 import { deleteFeedback, listFeedback, saveFeedback } from "./feedback";
 import { getCareer, saveCareer } from "./career";
+import { getProgress, saveProgress } from "./progress";
 import {
   buildExamPrompt,
   buildMarkPrompt,
@@ -452,6 +455,15 @@ async function handleCareer(request: Request, env: Env): Promise<Response> {
   return career ? json(request, env, { career }) : json(request, env, { error: "Bad request." }, 400);
 }
 
+async function handleProgress(request: Request, env: Env): Promise<Response> {
+  const user = await requireRole(request, env, "student");
+  if (!user) return json(request, env, { error: "Please log in again." }, 401);
+  if (request.method === "GET") return json(request, env, { progress: await getProgress(env.TUTOR_KV, user.sub) });
+  const body = await readJson(request);
+  const progress = await saveProgress(env.TUTOR_KV, user.sub, body?.progress);
+  return progress ? json(request, env, { progress }) : json(request, env, { error: "Bad request." }, 400);
+}
+
 /** Read one complete (non-streamed) reply from the text model; null on any failure. */
 async function askText(env: Env, system: string, user: string, maxTokens: number): Promise<{ text: string; tokens: number } | null> {
   const target = textTarget(env);
@@ -686,16 +698,18 @@ async function handleUsage(request: Request, env: Env): Promise<Response> {
 
 async function handleParentSessions(request: Request, env: Env): Promise<Response> {
   if (!(await requireRole(request, env, "parent"))) return json(request, env, { error: "Please log in." }, 401);
-  const [sessions, usage, focus, career] = await Promise.all([
+  const [sessions, usage, focus, career, progress] = await Promise.all([
     listLogs(env.TUTOR_KV),
     getUsage(env.TUTOR_KV, STUDENT_ID),
     getFocusDays(env.TUTOR_KV, STUDENT_ID, 14),
     getCareer(env.TUTOR_KV, STUDENT_ID),
+    getProgress(env.TUTOR_KV, STUDENT_ID),
   ]);
   return json(request, env, {
     sessions,
     focus,
     career,
+    progress,
     usageToday: usage,
     limits: { requests: num(env.DAILY_REQUEST_LIMIT, 150), tokens: num(env.DAILY_TOKEN_LIMIT, 400000) },
     retentionDays: num(env.LOG_RETENTION_DAYS, 90),
@@ -738,6 +752,9 @@ export default {
         case "GET /api/career":
         case "POST /api/career":
           return await handleCareer(request, env);
+        case "GET /api/progress":
+        case "POST /api/progress":
+          return await handleProgress(request, env);
         case "POST /api/exam/start":
           return await handleExamStart(request, env);
         case "POST /api/exam/mark":

@@ -16,6 +16,9 @@ import {
   setRate, setVoice, startSpeaking, stopSpeaking, testVoice, type ReplySpeaker,
 } from "./speech";
 import { canRecord, closeMic, VoiceRecorder } from "./recorder";
+import { syncProgress } from "./progress-sync";
+import { summarize, type ProgressData, type Suggestion } from "../../shared/progress";
+import { loadCareer } from "./career-sync";
 
 type Mode = "learn" | "practise" | "mark" | "quiz" | "explain";
 const MODES: { id: Mode; label: string }[] = [
@@ -43,6 +46,8 @@ const state = {
   messages: [] as ChatMessage[],
   busy: false,
   recorded: false,
+  /** He has answered out loud in this conversation (counts towards the weekly spoken explanation). */
+  spoken: false,
   attachments: [] as Attachment[],
 };
 
@@ -57,7 +62,7 @@ function saveConversation() {
     m.images?.length ? { role: m.role, content: `${m.content}\n📷 ${m.images.length} photo(s) — not kept after reload` } : m,
   );
   try {
-    prefs.set(CONVO_KEY, JSON.stringify({ savedAt: Date.now(), sessionId: state.sessionId, recorded: state.recorded, messages }));
+    prefs.set(CONVO_KEY, JSON.stringify({ savedAt: Date.now(), sessionId: state.sessionId, recorded: state.recorded, spoken: state.spoken, messages }));
   } catch {
     /* storage full — conversation just won't survive a reload */
   }
@@ -72,6 +77,7 @@ function restoreConversation() {
     if (!/^[A-Za-z0-9-]{8,64}$/.test(saved.sessionId)) return prefs.set(CONVO_KEY, null);
     state.sessionId = saved.sessionId as typeof state.sessionId;
     state.recorded = saved.recorded;
+    state.spoken = (saved as { spoken?: boolean }).spoken === true;
     state.messages = saved.messages;
     state.setupOpen = state.messages.length === 0;
   } catch {
@@ -175,6 +181,7 @@ function updateMic() {
 function useSpoken(before: string, text: string, auto: boolean) {
   const all = [before, text].filter(Boolean).join(" ").trim();
   if (!text) return;
+  state.spoken = true;
   if (auto && !state.busy) {
     textarea.value = "";
     autosize();
@@ -289,6 +296,15 @@ function composerPlaceholder() {
   return "Type your answer or question…";
 }
 
+/** Send progress to the Worker (in the background); a lost login logs out. */
+function syncNow() {
+  if (!state.token) return Promise.resolve(store.data());
+  return syncProgress(state.token, store).catch((ex) => {
+    if (ex instanceof ApiError && ex.status === 401) logOut();
+    return store.data();
+  });
+}
+
 function newSessionId() {
   return crypto.randomUUID();
 }
@@ -329,6 +345,7 @@ function resetConversation() {
   state.sessionId = newSessionId();
   state.messages = [];
   state.recorded = false;
+  state.spoken = false;
   saveConversation();
 }
 
@@ -375,6 +392,7 @@ function loginView() {
       prefs.set("token", state.token);
       render();
       void checkServerStt();
+      void syncNow();
       void flushFocus(state.token);
     } catch (ex) {
       err.textContent = ex instanceof Error ? ex.message : "Couldn't log in.";
@@ -949,8 +967,9 @@ async function send(text: string, attachments: Attachment[] = []) {
     if (score && state.mode !== "learn") {
       store.recordScore({
         code: s.code, topicId: found.topic.id, topicTitle: found.topic.title, subject: s.subject,
-        mode: state.mode, got: score.got, max: score.max,
+        mode: state.mode, got: score.got, max: score.max, spoken: state.spoken,
       });
+      void syncNow();
     }
   } catch (ex) {
     speaker?.stop();
@@ -1013,14 +1032,85 @@ async function openArcade(panel: HTMLElement) {
   });
 }
 
+const MODE_LABEL: Record<Suggestion["mode"], string> = { explain: "Explain it", practise: "Practise", learn: "Learn" };
+const OPENERS: Record<Suggestion["mode"], string> = {
+  explain: "Ask me to explain something",
+  practise: "Give me a question",
+  learn: "Teach me this from the start",
+};
+
+/** Open a suggestion: the right subject, topic and mode, and start straight away. */
+function startSuggestion(sg: Suggestion) {
+  state.code = sg.code;
+  state.topicId = sg.topicId;
+  state.mode = sg.mode;
+  state.view = "chat";
+  state.setupOpen = false;
+  resetConversation();
+  savePrefs();
+  render();
+  primeSpeech();
+  send(OPENERS[sg.mode]);
+}
+
+/** One card per subject: coverage, this week's spoken explanation, strengths, areas to develop, what next. */
+function subjectCards(progress: ProgressData) {
+  const frag = document.createDocumentFragment();
+  const summaries = summarize(progress, loadCareer(), new Date(), { [state.code]: currentTier() });
+  const pct = (x: number) => `${Math.round(x * 100)}%`;
+  for (const sm of summaries) {
+    const spokenDone = sm.spokenThisWeek >= sm.spokenTarget;
+    const card = el("div", { class: "card subject-card" },
+      el("div", { class: "subject-head" },
+        el("strong", {}, sm.subject),
+        el("span", { class: `spoken-chip${spokenDone ? " done" : ""}`, title: "Spoken explanations this week (Explain it, answered out loud)" },
+          spokenDone ? `🎙 Explained this week ✓` : `🎙 Explanation due this week`),
+      ),
+      el("div", { class: "meta" },
+        `${sm.started} of ${sm.topics} topics started` + (sm.performance !== null ? ` · recent marks ${pct(sm.performance)}` : "")),
+      el("div", { class: "bar" }, el("div", { style: `width:${Math.round(sm.coverage * 100)}%` })),
+    );
+    const list = (label: string, items: typeof sm.strengths, empty: string) =>
+      el("div", { class: "subject-row" },
+        el("span", { class: "meta" }, label),
+        items.length
+          ? el("span", {}, items.map((t) => `${t.title} (${pct(t.performance ?? 0)})`).join(" · "))
+          : el("span", { class: "meta" }, empty),
+      );
+    card.append(
+      list("Strengths", sm.strengths, "None yet: score 75%+ on a topic twice"),
+      list("To develop", sm.develop, sm.started ? "Nothing below 60% recently" : "Not started yet"),
+    );
+    if (sm.next.length) {
+      const next = el("div", { class: "next-list" }, el("span", { class: "meta" }, "Do this next"));
+      for (const sg of sm.next) {
+        const b = el("button", { type: "button", class: "next-btn" },
+          el("strong", {}, `${MODE_LABEL[sg.mode]}: ${sg.title}`),
+          el("span", { class: "meta" }, sg.reason),
+        );
+        b.addEventListener("click", () => startSuggestion(sg));
+        next.append(b);
+      }
+      card.append(next);
+    }
+    frag.append(card);
+  }
+  return frag;
+}
+
 async function renderProgress(panel: HTMLElement) {
-  const [all, weak, focus] = await Promise.all([store.all(), store.weakest(5), store.focusLog()]);
+  const [all, focus] = await Promise.all([store.all(), store.focusLog()]);
   panel.replaceChildren();
 
   const install = installCard();
   if (install) panel.append(install);
 
-  panel.append(el("h2", {}, "Focus time"));
+  // Shown straight away from this device, then refreshed once the Worker's copy (other devices) is in.
+  const subjects = el("div", { class: "subjects" }, subjectCards(store.data()));
+  panel.append(el("h2", {}, "Your subjects"), subjects);
+  void syncNow().then((p) => subjects.isConnected && subjects.replaceChildren(subjectCards(p)));
+
+  panel.append(el("h2", { style: "margin-top:24px" }, "Focus time"));
   const startOfToday = new Date();
   startOfToday.setHours(0, 0, 0, 0);
   const startOfWeek = new Date(startOfToday);
@@ -1039,33 +1129,6 @@ async function renderProgress(panel: HTMLElement) {
       el("div", { class: "meta" }, `This week: ${week.length} block${week.length === 1 ? "" : "s"} · ${formatDuration(sum(week))}`),
       ...[...bySubject].sort((a, b) => b[1] - a[1]).map(([subject, mins]) => el("div", { class: "meta" }, `${subject}: ${formatDuration(mins)}`)),
     ));
-  }
-
-  panel.append(el("h2", { style: "margin-top:24px" }, "Weak topics"));
-
-  if (weak.length === 0) {
-    panel.append(el("p", { class: "meta" }, "No scores yet. Try Practise, Quick quiz or the Arcade — your marks will show here."));
-  }
-  for (const t of weak) {
-    const pct = Math.round(t.average * 100);
-    const card = el("div", { class: "card" },
-      el("strong", {}, t.topicTitle),
-      el("div", { class: "meta" }, `${t.subject} · ${pct}% over last ${Math.min(5, t.scores.length)} attempt(s)`),
-      el("div", { class: `bar${pct < 50 ? " low" : ""}` }, el("div", { style: `width:${pct}%` })),
-    );
-    const go = el("button", { class: "icon-btn", style: "margin-top:8px" }, "Revise this");
-    go.addEventListener("click", () => {
-      state.code = t.code;
-      state.topicId = t.topicId;
-      state.mode = "learn";
-      state.view = "chat";
-      state.setupOpen = true;
-      resetConversation();
-      savePrefs();
-      render();
-    });
-    card.append(go);
-    panel.append(card);
   }
 
   panel.append(el("h2", { style: "margin-top:24px" }, "Topics covered"));
@@ -1101,16 +1164,10 @@ async function renderProgress(panel: HTMLElement) {
     }),
   ));
 
-  const clear = el("button", { class: "icon-btn", style: "margin-top:16px" }, "Clear progress on this device");
-  clear.addEventListener("click", async () => {
-    if (confirm("Clear all progress saved on this device?")) {
-      await store.clear();
-      renderProgress(panel);
-    }
-  });
-  const logout = el("button", { class: "icon-btn", style: "margin:16px 0 0 8px" }, "Log out");
+  // No "clear" button any more: progress is kept on his account, so clearing one device would just re-sync.
+  const logout = el("button", { class: "icon-btn", style: "margin-top:16px" }, "Log out");
   logout.addEventListener("click", logOut);
-  panel.append(clear, logout);
+  panel.append(logout);
 }
 
 registerServiceWorker();
@@ -1138,6 +1195,7 @@ initPomodoro({
 startFocusSync(() => state.token);
 render();
 void checkServerStt();
+void syncNow(); // pick up progress from other devices, and send any arcade marks
 // Let go of the microphone when the app goes into the background.
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden") {

@@ -6,6 +6,7 @@ import { renderMarkdown } from "./render";
 import { el, initTheme } from "./ui";
 import { startUpdateCheck } from "./update-check";
 import { cleanCareer, coverage, examPasses, followUps, nextRankNeeds, rankOf } from "../../shared/career";
+import { cleanProgress, emptyProgress, summarize } from "../../shared/progress";
 import { findSyllabus, findTopic } from "../../syllabus/index";
 import { EXAM_DATE } from "./config";
 
@@ -30,6 +31,8 @@ interface SessionsResponse {
   focus?: FocusDay[];
   /** The Dispatches career (progress only); null until he plays, missing on older Worker deploys. */
   career?: unknown;
+  /** Study progress (sessions and marks per topic); missing on older Worker deploys. */
+  progress?: unknown;
   usageToday: { requests: number; tokens: number };
   limits: { requests: number; tokens: number };
   retentionDays: number;
@@ -138,6 +141,7 @@ async function showList() {
             `${data.usageToday.tokens.toLocaleString()} of ${data.limits.tokens.toLocaleString()} tokens. ` +
             `Logs are kept for ${data.retentionDays} days.`),
       ),
+      ...progressSection(data.progress, data.career),
       ...(data.focus ? focusSection(data.focus) : []),
       ...careerSection(data.career),
       feedbackBox,
@@ -164,6 +168,38 @@ async function showList() {
 }
 
 /** The Dispatches career: rank, coverage per subject and topics needing a follow-up. */
+/** Per subject: coverage, this week's spoken explanation, recent marks, strengths and areas to develop. */
+function progressSection(rawProgress: unknown, rawCareer: unknown): HTMLElement[] {
+  const progress = cleanProgress(rawProgress) ?? emptyProgress();
+  const career = cleanCareer(rawCareer);
+  if (!Object.keys(progress.topics).length && !career) return [];
+  const pct = (x: number) => `${Math.round(x * 100)}%`;
+  const cards = summarize(progress, career).map((sm) =>
+    el("div", { class: "card subject-card" },
+      el("div", { class: "subject-head" },
+        el("strong", {}, sm.subject),
+        el("span", { class: `spoken-chip${sm.spokenThisWeek >= sm.spokenTarget ? " done" : ""}` },
+          sm.spokenThisWeek >= sm.spokenTarget ? `🎙 ${sm.spokenThisWeek} spoken explanation${sm.spokenThisWeek === 1 ? "" : "s"} this week ✓` : "🎙 No spoken explanation yet this week"),
+      ),
+      el("div", { class: "meta" }, `${sm.started} of ${sm.topics} topics started` + (sm.performance !== null ? ` · recent marks ${pct(sm.performance)}` : "")),
+      el("div", { class: "bar" }, el("div", { style: `width:${Math.round(sm.coverage * 100)}%` })),
+      el("div", { class: "subject-row" }, el("span", { class: "meta" }, "Strengths"),
+        el("span", {}, sm.strengths.map((t) => `${t.title} (${pct(t.performance ?? 0)})`).join(" · ") || "None yet")),
+      el("div", { class: "subject-row" }, el("span", { class: "meta" }, "To develop"),
+        el("span", {}, sm.develop.map((t) => `${t.title} (${pct(t.performance ?? 0)})`).join(" · ") || "Nothing below 60% recently")),
+      sm.next.length ? el("div", { class: "subject-row" }, el("span", { class: "meta" }, "Suggested next"),
+        el("span", {}, sm.next.map((n) => `${n.title} (${n.reason.toLowerCase()})`).join(" · "))) : null,
+    ),
+  );
+  return [
+    el("h2", {}, "Progress by subject"),
+    ...cards,
+    el("p", { class: "meta" },
+      "Marks come from the tutor (Practise, quizzes, Mark my answer, Explain it), the Arcade and Dispatches. " +
+      "Strengths are topics at 75%+ (at least twice), areas to develop are below 60%. A spoken explanation is an Explain it session he answered out loud and the tutor marked; the target is at least one per subject each week."),
+  ];
+}
+
 function careerSection(raw: unknown): HTMLElement[] {
   const c = cleanCareer(raw);
   if (!c || !Object.keys(c.topics).length) return [];

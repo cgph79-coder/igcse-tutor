@@ -11,10 +11,12 @@ import { installCard, registerServiceWorker } from "./install";
 import { flushFocus, queueFocus, startFocusSync } from "./focus-sync";
 import { feedbackButton } from "./feedback";
 import { ACCEPT, MAX_PHOTOS, onAttachmentWarning, readAttachment, type Attachment } from "./attachments";
+import { canListen, canSpeak, isSpeaking, Listener, primeSpeech, startSpeaking, stopSpeaking, type ReplySpeaker } from "./speech";
 
-type Mode = "learn" | "practise" | "mark" | "quiz";
+type Mode = "learn" | "practise" | "mark" | "quiz" | "explain";
 const MODES: { id: Mode; label: string }[] = [
   { id: "learn", label: "Learn" },
+  { id: "explain", label: "Explain it" },
   { id: "practise", label: "Practise" },
   { id: "mark", label: "Mark my answer" },
   { id: "quiz", label: "Quick quiz" },
@@ -73,6 +75,76 @@ function restoreConversation() {
   }
 }
 
+// ---------------- voice ----------------
+// Read-aloud is on by default in Explain it mode and off elsewhere; each is remembered separately.
+// Hands-free: after each reply he's listened to automatically, and what he says is sent after a pause.
+
+function speakKey() {
+  return state.mode === "explain" ? "speak:explain" : "speak:other";
+}
+function speakOn() {
+  if (!canSpeak) return false;
+  const v = prefs.get(speakKey());
+  return v === null ? state.mode === "explain" : v === "1";
+}
+function handsFreeOn() {
+  return canListen && state.mode === "explain" && (prefs.get("handsFree") ?? "1") === "1";
+}
+
+let listener: Listener | null = null;
+let micBtn: HTMLButtonElement | null = null;
+
+function stopVoice() {
+  listener?.abort();
+  listener = null;
+  stopSpeaking();
+  updateMic();
+}
+
+function updateMic() {
+  if (!micBtn) return;
+  const on = Boolean(listener);
+  micBtn.classList.toggle("listening", on);
+  micBtn.textContent = on ? "■" : "🎤";
+  micBtn.setAttribute("aria-label", on ? "Stop listening" : "Talk instead of typing");
+  micBtn.title = on ? "Stop listening" : "Talk instead of typing";
+  if (textarea) textarea.placeholder = on ? "Listening… pause when you've finished" : composerPlaceholder();
+}
+
+function startListening() {
+  if (!canListen || listener || !textarea?.isConnected) return;
+  stopSpeaking(); // don't let it hear itself
+  const before = textarea.value.trim();
+  const auto = handsFreeOn();
+  listener = new Listener({
+    silenceMs: auto ? 3000 : 8000,
+    onText(text) {
+      textarea.value = before ? `${before} ${text}` : text;
+      autosize();
+    },
+    onEnd(text, problem) {
+      listener = null;
+      updateMic();
+      if (problem) addNotice(problem);
+      const all = textarea.value.trim();
+      if (auto && text && all && !state.busy) {
+        textarea.value = "";
+        autosize();
+        send(all);
+      } else if (text) {
+        textarea.focus();
+      }
+    },
+  });
+  updateMic();
+}
+
+function composerPlaceholder() {
+  if (state.mode === "mark") return "Type, or tap 📎 for a photo…";
+  if (state.mode === "explain") return canListen ? "Talk (🎤) or type…" : "Type your explanation…";
+  return "Type your answer or question…";
+}
+
 function newSessionId() {
   return crypto.randomUUID();
 }
@@ -124,6 +196,7 @@ initTheme();
 let teardownView: (() => void) | null = null;
 
 function render() {
+  stopVoice();
   teardownView?.();
   teardownView = null;
   root.replaceChildren(state.token ? appView() : loginView());
@@ -329,12 +402,16 @@ function emptyState() {
   const topic = findTopic(s, state.topicId)?.topic;
   const starts: Record<Mode, string[]> = {
     learn: ["Teach me this from the start", "I know the basics — test me", "What do examiners look for here?"],
+    explain: ["Ask me to explain something", "Ask me something tricky", "I'll pick: let me explain…"],
     practise: ["Give me a question"],
     mark: [],
     quiz: ["Start the quiz"],
   };
   const hint: Record<Mode, string> = {
     learn: "I'll explain step by step and check you've got it.",
+    explain: canListen
+      ? "You're the one explaining. I'll ask you to explain an idea out loud, like in class, then ask follow-up questions and give you feedback. Tap 🎤 to talk; my replies are read aloud and shown here. (Your phone's speech service turns your voice into text.)"
+      : "You're the one explaining. I'll ask you to explain an idea, like in class, then ask follow-up questions and give you feedback. (Talking isn't supported in this browser, so type your answers. Try Chrome or Safari to talk.)",
     practise: "I'll set an original exam-style question, then mark your answer.",
     mark: "Paste or photograph the question (with marks, e.g. [4]) and your answer, and I'll mark it like an examiner. Tap 📎 to add a photo or file.",
     quiz: "Quick-fire recall questions — answer them all in one go.",
@@ -342,7 +419,18 @@ function emptyState() {
   const qs = el("div", { class: "quick-starts" });
   for (const t of starts[state.mode]) {
     const b = el("button", { type: "button" }, t);
-    b.addEventListener("click", () => send(t));
+    b.addEventListener("click", () => {
+      primeSpeech();
+      if (t.endsWith("…")) {
+        // He chooses the idea: let him say or type it.
+        textarea.value = "I'd like to explain ";
+        autosize();
+        textarea.focus();
+        if (canListen) startListening();
+        return;
+      }
+      send(t);
+    });
     qs.append(b);
   }
   return el("div", { class: "empty" },
@@ -371,6 +459,18 @@ function fillBubble(div: HTMLElement, m: ChatMessage) {
   const { text, score } = extractScore(m.content);
   div.innerHTML = renderMarkdown(text);
   if (score) div.append(el("div", { class: "score-chip" }, `Score: ${score.got}/${score.max}`));
+  if (canSpeak && m.role === "assistant" && text && !div.classList.contains("typing")) {
+    const say = el("button", { type: "button", class: "say-btn", title: "Read this aloud", "aria-label": "Read this aloud" }, "🔊");
+    say.addEventListener("click", () => {
+      primeSpeech();
+      listener?.abort();
+      listener = null;
+      updateMic();
+      if (isSpeaking()) return stopSpeaking();
+      startSpeaking().finish(m.content);
+    });
+    div.append(say);
+  }
 }
 
 function addNotice(text: string, kind: "notice" | "error" = "notice") {
@@ -381,6 +481,37 @@ function addNotice(text: string, kind: "notice" | "error" = "notice") {
 
 let textarea: HTMLTextAreaElement;
 let sendBtn: HTMLButtonElement;
+
+function autosize() {
+  textarea.style.height = "auto";
+  textarea.style.height = `${textarea.scrollHeight}px`;
+}
+
+/** Read-aloud and hands-free switches (Explain it mode). */
+function voiceBar() {
+  if (state.mode !== "explain" || (!canSpeak && !canListen)) return null;
+  const bar = el("div", { class: "voice-bar", role: "group", "aria-label": "Voice settings" });
+  const toggle = (label: string, on: () => boolean, set: (v: boolean) => void) => {
+    const b = el("button", { type: "button", class: "voice-toggle", "aria-pressed": String(on()) }, label);
+    b.addEventListener("click", () => {
+      primeSpeech();
+      set(!on());
+      b.setAttribute("aria-pressed", String(on()));
+    });
+    return b;
+  };
+  if (canSpeak) {
+    bar.append(toggle("🔊 Read replies aloud", speakOn, (v) => {
+      prefs.set(speakKey(), v ? "1" : "0");
+      if (!v) stopSpeaking();
+    }));
+  }
+  if (canListen) {
+    bar.append(toggle("🎙 Hands-free", handsFreeOn, (v) => prefs.set("handsFree", v ? "1" : "0")));
+    bar.append(el("span", { class: "voice-hint" }, "Hands-free: I listen after each reply and send when you pause."));
+  }
+  return bar;
+}
 
 let trayEl: HTMLElement;
 
@@ -407,7 +538,7 @@ function composerView() {
   onAttachmentWarning((msg) => addNotice(msg));
   textarea = el("textarea", {
     rows: "1",
-    placeholder: state.mode === "mark" ? "Type, or tap 📎 for a photo…" : "Type your answer or question…",
+    placeholder: composerPlaceholder(),
     "aria-label": "Message",
     enterkeyhint: "send",
   }) as HTMLTextAreaElement;
@@ -442,11 +573,17 @@ function composerView() {
 
   trayEl = el("div", { class: "tray hidden" });
   renderTray();
-  const row = el("form", { class: "composer" }, attachBtn, fileInput, textarea, sendBtn) as HTMLFormElement;
-  const autosize = () => {
-    textarea.style.height = "auto";
-    textarea.style.height = `${textarea.scrollHeight}px`;
-  };
+  micBtn = null;
+  if (canListen) {
+    micBtn = el("button", { type: "button", class: "attach-btn mic-btn" }) as HTMLButtonElement;
+    micBtn.addEventListener("click", () => {
+      primeSpeech();
+      if (listener) listener.stop();
+      else startListening();
+    });
+  }
+  const row = el("form", { class: "composer" }, attachBtn, fileInput, micBtn, textarea, sendBtn) as HTMLFormElement;
+  updateMic();
   textarea.addEventListener("input", autosize);
   textarea.addEventListener("keydown", (e) => {
     // Enter sends on desktop; on phones Enter makes a new line and the Send button sends.
@@ -457,6 +594,10 @@ function composerView() {
   });
   row.addEventListener("submit", (e) => {
     e.preventDefault();
+    primeSpeech();
+    listener?.abort(); // what was heard is already in the box
+    listener = null;
+    updateMic();
     const text = textarea.value.trim();
     if (!text && state.attachments.length === 0) return;
     const attachments = state.attachments;
@@ -466,7 +607,7 @@ function composerView() {
     autosize();
     send(text, attachments);
   });
-  return el("div", { class: "composer-wrap" }, trayEl, row);
+  return el("div", { class: "composer-wrap" }, voiceBar(), trayEl, row);
 }
 
 /** Only the most recent photos are re-sent; older ones are dropped to keep uploads small. */
@@ -492,6 +633,11 @@ async function send(text: string, attachments: Attachment[] = []) {
 
   state.busy = true;
   sendBtn.disabled = true;
+  stopSpeaking();
+  // When it has finished reading the reply, listen for his answer (hands-free). Deferred so "busy" is cleared first.
+  const speaker: ReplySpeaker | null = speakOn() ? startSpeaking(() => setTimeout(() => {
+    if (handsFreeOn() && !state.busy && state.view === "chat") startListening();
+  }, 0)) : null;
   if (state.setupOpen && state.messages.length === 0) state.setupOpen = false; // give the chat room on phones
   document.querySelector(".setup")?.replaceWith(setupView());
 
@@ -534,6 +680,7 @@ async function send(text: string, attachments: Attachment[] = []) {
       },
       (delta) => {
         reply.content += delta;
+        speaker?.feed(reply.content);
         if (!pending) {
           pending = true;
           requestAnimationFrame(() => {
@@ -549,6 +696,8 @@ async function send(text: string, attachments: Attachment[] = []) {
     fillBubble(bubble, reply);
     state.messages.push(reply);
     saveConversation();
+    if (speaker) speaker.finish(reply.content);
+    else if (handsFreeOn()) setTimeout(startListening, 0); // after busy is cleared below
     if (result.truncated) {
       const btn = el("button", { type: "button", class: "continue-btn" }, "Continue ▸");
       const note = el("div", { class: "msg notice", role: "status" }, "That reply was long, so it stopped early. ", btn);
@@ -568,6 +717,7 @@ async function send(text: string, attachments: Attachment[] = []) {
       });
     }
   } catch (ex) {
+    speaker?.stop();
     bubble.remove();
     state.messages.pop(); // let him resend
     saveConversation();
@@ -746,7 +896,7 @@ initPomodoro({
 startFocusSync(() => state.token);
 render();
 startUpdateCheck(
-  () => !state.busy && state.messages.length === 0 && state.attachments.length === 0 && !(textarea?.value ?? "").trim(),
+  () => !state.busy && !listener && state.messages.length === 0 && state.attachments.length === 0 && !(textarea?.value ?? "").trim(),
   () => {
     const btn = el("button", { type: "button" }, "Update");
     btn.addEventListener("click", () => location.reload()); // the conversation is saved, so nothing is lost

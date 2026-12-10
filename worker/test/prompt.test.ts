@@ -56,6 +56,14 @@ describe("tutor prompt", () => {
     expect(p).toContain("pseudocode");
   });
 
+  it("has an Explain it mode where he explains and the tutor probes", () => {
+    const p = buildSystemPrompt({ ...setup("0973", "c-stoichiometry"), tier: "Extended", mode: "explain" });
+    expect(p).toContain("EXPLAIN IT mode");
+    expect(p).toContain("speech-to-text");
+    expect(p).toContain("[[SCORE:");
+    expect(p).toContain("0800 1111");
+  });
+
   it("uses level-based marking for History", () => {
     const p = buildSystemPrompt({ ...setup("0977", "weimar"), tier: null, mode: "mark" });
     expect(p).toContain("LEVELS");

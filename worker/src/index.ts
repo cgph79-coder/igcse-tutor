@@ -77,7 +77,7 @@ const STUDENT_ID = "student"; // single user for now; becomes a real user id wit
 const TESTER_ID = "tester";
 const STUDENT_TOKEN_TTL = 60 * 60 * 24 * 30; // 30 days
 const PARENT_TOKEN_TTL = 60 * 60 * 12; // 12 hours
-const MODES: Mode[] = ["learn", "practise", "mark", "quiz"];
+const MODES: Mode[] = ["learn", "practise", "mark", "quiz", "explain"];
 const DIFFICULTIES: Difficulty[] = ["foundation", "standard", "challenging"];
 
 // ---------- helpers ----------

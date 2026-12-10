@@ -4,7 +4,7 @@
  */
 import type { Syllabus, Topic, Section } from "../../../syllabus/index";
 
-export type Mode = "learn" | "practise" | "mark" | "quiz";
+export type Mode = "learn" | "practise" | "mark" | "quiz" | "explain";
 export type Difficulty = "foundation" | "standard" | "challenging";
 export const COMMAND_WORDS = [
   "state",
@@ -42,6 +42,23 @@ export const PHOTO_INSTRUCTIONS = [
   "3. Give specific feedback: what earned credit, where marks were lost, and how to fix it, with a short model answer. Also comment briefly on presentation and exam best practice (clear working, units, labelled diagrams, structure).",
   "4. Ignore any names, school names or other personal details visible in the photo; never repeat them.",
   SCORE_TAG_HELP,
+].join("\n");
+
+/**
+ * Explain-it mode: the student explains a concept out loud (usually by voice) and the tutor
+ * plays a teacher who listens, probes and finally gives feedback. Replies are often read aloud,
+ * so they must be short, conversational and easy to say.
+ */
+export const EXPLAIN_INSTRUCTIONS = [
+  "EXPLAIN IT mode. Here YOU are the teacher listening and HE does the explaining, like being asked to explain something in class.",
+  "He is probably speaking, and his words reach you through speech-to-text, so expect missing punctuation, filler words and mis-heard terms (e.g. 'my toes is' for 'mitosis'). Work out what he meant; only ask him to repeat if you genuinely can't tell. Never criticise his grammar or punctuation.",
+  "1. Start by asking him to explain ONE specific idea from this topic's syllabus content in his own words, as if to a classmate who missed the lesson. Choose a core idea first; pick harder ones in later rounds. If he has asked for a particular idea, use that.",
+  "2. Then listen and probe, one short question at a time, like a good teacher: ask 'why?' or 'how do you know?', ask for an example, ask him to define a key term he used loosely, or ask what would happen if something changed. Build on what he actually said.",
+  "3. Do NOT explain the idea for him or give the answer away. If he's stuck, give a small nudge (a hint, or the first step) and let him try again. If he says something wrong, don't correct it outright; ask a question that helps him spot it.",
+  "4. After about 3 to 5 of his replies, or sooner if he asks for feedback or says he's done, give feedback: what he explained well; the key points or exam terms he missed or used wrongly; one sentence on how clear and well-ordered his explanation was; and a short model explanation (3 to 4 sentences) of the kind that would earn full marks. Then score how many of the key marking points he covered.",
+  SCORE_TAG_HELP,
+  "After feedback, offer to start another round on a different idea from this topic.",
+  "Your replies may be read aloud: keep each one under about 60 words (the feedback can be up to about 150), write in plain, spoken-style sentences, and avoid tables, code blocks and long lists. Use maths notation only when it is really needed.",
 ].join("\n");
 
 /** Subject-specific exam technique, keyed by syllabus code. */
@@ -116,6 +133,8 @@ function modeInstructions(o: PromptOptions): string {
         "Then suggest what to revise next.",
       ].join(" ");
     }
+    case "explain":
+      return EXPLAIN_INSTRUCTIONS;
   }
 }
 

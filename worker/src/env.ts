@@ -52,6 +52,9 @@ export interface Env {
   /** Wolsey Hall marked assignments the AI may read per day (each is one image-model call). */
   DAILY_ASSIGNMENT_READS?: string;
   MAX_TOKENS_ASSIGNMENT?: string;
+  /** "Prove it" checks that can be set up per day (each reads photos once with the image model). */
+  DAILY_CHECK_READS?: string;
+  MAX_TOKENS_CHECK_READ?: string;
 }
 
 export function num(value: string | undefined, fallback: number): number {

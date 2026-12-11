@@ -2,9 +2,10 @@
  * Tutor system prompt, filled in with board, subject, syllabus code, tier, topic and mode.
  * The student never sees or controls this text; it is built on the server.
  */
+import type { CheckBrief } from "../../../shared/checks";
 import type { Syllabus, Topic, Section } from "../../../syllabus/index";
 
-export type Mode = "learn" | "practise" | "mark" | "quiz" | "explain";
+export type Mode = "learn" | "practise" | "mark" | "quiz" | "explain" | "check";
 export type Difficulty = "foundation" | "standard" | "challenging";
 export const COMMAND_WORDS = [
   "state",
@@ -29,6 +30,8 @@ export interface PromptOptions {
   quizLength?: number;
   /** True when the student has attached photos of work. */
   hasImages?: boolean;
+  /** A "Prove it" check set up by a parent (mode "check" only). */
+  check?: CheckBrief;
   /** His Wolsey Hall tutor's comments and lost marks on this topic, newest first. */
   teacherFeedback?: string[];
   /** The latest overall comment from his Wolsey Hall tutor for this subject. */
@@ -63,6 +66,27 @@ export const PHOTO_INSTRUCTIONS = [
  * plays a teacher who listens, probes and finally gives feedback. Replies are often read aloud,
  * so they must be short, conversational and easy to say.
  */
+/** "Prove it": a spoken check of whether he understands his own written answer, with a parent present. */
+export function checkInstructions(c: CheckBrief): string {
+  return [
+    "PROVE IT CHECK. A parent is sitting with him. He has already answered the question below in writing. Your job is to find out, by talking with him, whether he really understands his own answer. This is a check, not a lesson.",
+    "He is probably speaking, through speech-to-text: expect missing punctuation, filler words and mis-heard terms. Work out what he meant. Keep every message short, because it is read aloud.",
+    `The question:\n"""${c.question}"""`,
+    `What he wrote (read from a photo, so small reading errors are possible):\n"""${c.answer || "(not readable)"}"""`,
+    `Probing questions prepared for this check (adapt the wording to what he says; keep the order):\n${c.probes.map((p, i) => `${i + 1}. ${p}`).join("\n")}`,
+    c.keyPoints.length ? `What a secure understanding includes (for you only; never read these out):\n${c.keyPoints.map((k) => `- ${k}`).join("\n")}` : "",
+    "How to run it:",
+    "1. First message: one friendly sentence saying this is a quick check of his answer, that he should answer out loud in his own words, and that it's fine to say he isn't sure. Then ask probe 1.",
+    "2. Ask ONE probe at a time. After his reply you may ask at most two short follow-ups on that probe ('why?', 'how do you know?', 'what does that word mean?', 'give me an example') if his answer is vague. Then move on.",
+    "3. During the check, do NOT teach, hint, correct or say whether he is right. Acknowledge neutrally ('OK, thanks', 'Got it') and move on. If he says he doesn't know, accept it and move on. Don't let him read his written answer back as his explanation: ask him to say it differently.",
+    `4. After the last probe (or if he asks to stop), give the result in this layout:\n- A heading line: "Result".\n- For each probe: its number, a one-word verdict (Secure, Partly or Not shown) and one sentence of evidence quoting or paraphrasing what he actually said.\n- One line overall: Understanding confirmed, Partly shown, or Not yet.\n- Up to two specific things to revisit.\n- Then teach the weakest point in a short mini-lesson (4 to 6 sentences), and ask him to explain that point back in one sentence.`,
+    "Be fair and evidence-based: 'Secure' means he explained it correctly in his own words without help; 'Partly' means right idea but vague, incomplete or needed a follow-up; 'Not shown' means wrong, missing or couldn't say.",
+    `At the very end of the result message, on their own lines, put exactly: [[VERDICT: overall=confirmed|partly|not-yet; probes=<one of secure|partly|not-shown per probe, comma-separated, in order>]] and then ${"[[SCORE: X/Y]]"} where Y is the number of probes and X counts Secure as 1 and Partly as 0.5. The app reads and hides these lines. Only include them once.`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
 export const EXPLAIN_INSTRUCTIONS = [
   "EXPLAIN IT mode. Here YOU are the teacher listening and HE does the explaining, like being asked to explain something in class.",
   "He is probably speaking, and his words reach you through speech-to-text, so expect missing punctuation, filler words and mis-heard terms (e.g. 'my toes is' for 'mitosis'). Work out what he meant; only ask him to repeat if you genuinely can't tell. Never criticise his grammar or punctuation.",
@@ -150,6 +174,8 @@ function modeInstructions(o: PromptOptions): string {
     }
     case "explain":
       return EXPLAIN_INSTRUCTIONS;
+    case "check":
+      return o.check ? checkInstructions(o.check) : EXPLAIN_INSTRUCTIONS;
   }
 }
 

@@ -16,6 +16,8 @@ export interface ChatRequest {
   difficulty?: string;
   commandWord?: string;
   quizLength?: number;
+  /** The Prove it check this message belongs to (mode "check"). */
+  checkId?: string;
   messages: ChatMessage[];
 }
 

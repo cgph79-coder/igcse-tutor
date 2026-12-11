@@ -1,7 +1,7 @@
 import "katex/dist/katex.min.css";
 import "./styles.css";
 import { SYLLABUSES, findSyllabus, findTopic, type Syllabus } from "../../syllabus/index";
-import { ApiError, loginAs, speakText, streamChat, transcribeAudio, voiceStatus, type ChatMessage } from "./api";
+import { ApiError, getJson, loginAs, speakText, streamChat, transcribeAudio, voiceStatus, type ChatMessage } from "./api";
 import { extractScore, renderMarkdown } from "./render";
 import { LocalProgressStore, prefs, type ProgressStore } from "./storage";
 import { applyTheme, el, groupField, initTheme, nextTheme } from "./ui";
@@ -19,9 +19,11 @@ import { canRecord, closeMic, VoiceRecorder } from "./recorder";
 import { syncProgress } from "./progress-sync";
 import { assignmentsPanel, cachedAssignments } from "./assignments-view";
 import { summarize, type ProgressData, type Suggestion } from "../../shared/progress";
+import { parseVerdict, type CheckSummary } from "../../shared/checks";
 import { loadCareer } from "./career-sync";
 
-type Mode = "learn" | "practise" | "mark" | "quiz" | "explain";
+/** "check" is a Prove it check set up by a parent: not in the picker, and never saved as his choice. */
+type Mode = "learn" | "practise" | "mark" | "quiz" | "explain" | "check";
 const MODES: { id: Mode; label: string }[] = [
   { id: "learn", label: "Learn" },
   { id: "explain", label: "Explain it" },
@@ -33,13 +35,18 @@ const COMMAND_WORDS = ["state", "describe", "explain", "calculate", "suggest", "
 
 const store: ProgressStore = new LocalProgressStore();
 
+function savedMode(): Mode {
+  const m = prefs.get("mode");
+  return MODES.some((x) => x.id === m) ? (m as Mode) : "learn";
+}
+
 const state = {
   token: prefs.get("token"),
   view: "chat" as "chat" | "progress" | "arcade",
   code: prefs.get("code") ?? SYLLABUSES[0].code,
   tier: prefs.get("tier"),
   topicId: prefs.get("topic") ?? "",
-  mode: (prefs.get("mode") as Mode) ?? "learn",
+  mode: savedMode(),
   difficulty: prefs.get("difficulty") ?? "standard",
   commandWord: prefs.get("commandWord") ?? "explain",
   setupOpen: true,
@@ -50,6 +57,12 @@ const state = {
   /** He has answered out loud in this conversation (counts towards the weekly spoken explanation). */
   spoken: false,
   attachments: [] as Attachment[],
+  /** The Prove it check this conversation is for (mode "check"). */
+  checkId: null as string | null,
+  /** A check his parent has set up, waiting for him to start. */
+  pendingCheck: null as CheckSummary | null,
+  /** The check in this conversation has its result. */
+  checkDone: false,
 };
 
 // The open conversation is kept on this device so a reload or refresh doesn't lose it.
@@ -63,7 +76,10 @@ function saveConversation() {
     m.images?.length ? { role: m.role, content: `${m.content}\n📷 ${m.images.length} photo(s) — not kept after reload` } : m,
   );
   try {
-    prefs.set(CONVO_KEY, JSON.stringify({ savedAt: Date.now(), sessionId: state.sessionId, recorded: state.recorded, spoken: state.spoken, messages }));
+    prefs.set(CONVO_KEY, JSON.stringify({
+      savedAt: Date.now(), sessionId: state.sessionId, recorded: state.recorded, spoken: state.spoken, messages,
+      ...(state.mode === "check" && state.checkId ? { checkId: state.checkId, code: state.code, topicId: state.topicId } : {}),
+    }));
   } catch {
     /* storage full — conversation just won't survive a reload */
   }
@@ -81,6 +97,15 @@ function restoreConversation() {
     state.spoken = (saved as { spoken?: boolean }).spoken === true;
     state.messages = saved.messages;
     state.setupOpen = state.messages.length === 0;
+    const check = saved as { checkId?: unknown; code?: unknown; topicId?: unknown };
+    if (typeof check.checkId === "string" && typeof check.code === "string" && typeof check.topicId === "string") {
+      state.mode = "check";
+      state.checkId = check.checkId;
+      state.checkDone = saved.messages.some((m) => m.role === "assistant" && parseVerdict(m.content) !== null);
+      state.code = check.code;
+      state.topicId = check.topicId;
+      state.setupOpen = false;
+    }
   } catch {
     prefs.set(CONVO_KEY, null);
   }
@@ -90,16 +115,20 @@ function restoreConversation() {
 // Read-aloud is on by default in Explain it mode and off elsewhere; each is remembered separately.
 // Hands-free: after each reply he's listened to automatically, and what he says is sent after a pause.
 
+/** Explain it and Prove it checks are spoken conversations. */
+function voiceMode() {
+  return state.mode === "explain" || state.mode === "check";
+}
 function speakKey() {
-  return state.mode === "explain" ? "speak:explain" : "speak:other";
+  return voiceMode() ? "speak:explain" : "speak:other";
 }
 function speakOn() {
   if (!canSpeak) return false;
   const v = prefs.get(speakKey());
-  return v === null ? state.mode === "explain" : v === "1";
+  return v === null ? voiceMode() : v === "1";
 }
 function handsFreeOn() {
-  return canTalk() && state.mode === "explain" && (prefs.get("handsFree") ?? "1") === "1";
+  return canTalk() && voiceMode() && !(state.mode === "check" && state.checkDone) && (prefs.get("handsFree") ?? "1") === "1";
 }
 
 /** Whatever is listening right now: a recording for server speech-to-text, or the browser's recogniser. */
@@ -293,7 +322,7 @@ async function startRecording() {
 
 function composerPlaceholder() {
   if (state.mode === "mark") return "Type, or tap 📎 for a photo…";
-  if (state.mode === "explain") return canTalk() ? "Talk (🎤) or type…" : "Type your explanation…";
+  if (voiceMode()) return canTalk() ? "Talk (🎤) or type…" : "Type your explanation…";
   return "Type your answer or question…";
 }
 
@@ -337,12 +366,18 @@ function savePrefs() {
   prefs.set("code", state.code);
   prefs.set("tier", state.tier);
   prefs.set("topic", state.topicId);
-  prefs.set("mode", state.mode);
+  if (state.mode !== "check") prefs.set("mode", state.mode);
   prefs.set("difficulty", state.difficulty);
   prefs.set("commandWord", state.commandWord);
 }
 
 function resetConversation() {
+  // A new conversation leaves a Prove it check (it stays open for the parent until it's finished or cancelled).
+  if (state.mode === "check") {
+    state.mode = savedMode();
+    state.checkId = null;
+  }
+  state.checkDone = false;
   state.sessionId = newSessionId();
   state.messages = [];
   state.recorded = false;
@@ -395,6 +430,7 @@ function loginView() {
       void checkServerStt();
       void syncNow();
       void flushFocus(state.token);
+      void refreshCheck();
     } catch (ex) {
       err.textContent = ex instanceof Error ? ex.message : "Couldn't log in.";
     } finally {
@@ -444,13 +480,73 @@ function appView() {
     renderProgress(panel);
     return el("div", { class: "app" }, header, bar, panel);
   }
-  return el("div", { class: "app" }, header, bar, setupView(), chatView(), composerView());
+  return el("div", { class: "app" }, header, bar, setupView(), checkBanner(), chatView(), composerView());
+}
+
+// ---------------- Prove it checks ----------------
+
+/** Ask the Worker whether his parent has set up a check (cheap: one small read). */
+async function refreshCheck() {
+  if (!state.token) return;
+  try {
+    const { check } = await getJson<{ check: CheckSummary | null }>("/api/check", state.token);
+    const before = state.pendingCheck?.id ?? null;
+    state.pendingCheck = check;
+    if ((check?.id ?? null) !== before && state.view === "chat" && !state.busy) {
+      document.querySelector(".check-banner")?.replaceWith(checkBanner() ?? el("span", { class: "check-banner", hidden: "" }));
+    }
+  } catch (ex) {
+    if (ex instanceof ApiError && ex.status === 401) logOut();
+    // Otherwise (offline, or an older Worker) just don't show a check.
+  }
+}
+
+/** "Your parent has set up a check": shown above the chat until he starts it. */
+function checkBanner(): HTMLElement {
+  const c = state.pendingCheck;
+  if (!c || (state.mode === "check" && state.checkId === c.id)) return el("span", { class: "check-banner", hidden: "" });
+  const start = el("button", { type: "button", class: "send-btn" }, "Start the check");
+  start.addEventListener("click", () => startCheck(c));
+  return el("div", { class: "check-banner card", role: "region", "aria-label": "Prove it check" },
+    el("strong", {}, "🧪 Prove it check"),
+    el("span", { class: "meta" }, `${c.subject}: ${c.topicTitle}`),
+    el("p", {}, "Your parent has picked a question you've answered. Do this with them next to you: the tutor will ask you to explain your answer out loud. No hints, just show what you know."),
+    el("p", { class: "check-question" }, c.question.length > 220 ? `${c.question.slice(0, 220)}…` : c.question),
+    start,
+  );
+}
+
+function startCheck(c: CheckSummary) {
+  stopVoice();
+  resetConversation();
+  state.code = c.code;
+  state.topicId = c.topicId;
+  state.mode = "check";
+  state.checkId = c.id;
+  state.view = "chat";
+  state.setupOpen = false;
+  // Picking up a check he'd already begun on another device carries on in the same log.
+  if (c.status === "started" && c.sessionId && /^[A-Za-z0-9-]{8,64}$/.test(c.sessionId)) state.sessionId = c.sessionId as typeof state.sessionId;
+  render();
+  primeSpeech();
+  send("I'm ready for my check.");
 }
 
 function setupView() {
   const s = syllabus();
   const wrap = el("section", { class: "setup", "aria-label": "Study settings" });
 
+  if (state.mode === "check") {
+    const leave = el("button", { type: "button", class: "collapse-toggle" }, "Leave check");
+    leave.addEventListener("click", () => {
+      if (state.messages.length > 1 && !confirm("Leave the check? Your parent will see it wasn't finished, and can set it up again.")) return;
+      resetConversation();
+      render();
+    });
+    wrap.append(el("div", { class: "check-head" },
+      el("span", {}, `🧪 Prove it check · ${s.subject} · ${findTopic(s, state.topicId)?.topic.title ?? ""}`), leave));
+    return wrap;
+  }
   const summary = `${s.subject} · ${findTopic(s, state.topicId)?.topic.title ?? ""} · ${MODES.find((m) => m.id === state.mode)?.label}`;
   const toggle = el("button", { class: "collapse-toggle", "aria-expanded": String(state.setupOpen) },
     state.setupOpen ? "Hide settings ▲" : `${summary} ▼`);
@@ -571,6 +667,7 @@ function emptyState() {
     practise: ["Give me a question"],
     mark: [],
     quiz: ["Start the quiz"],
+    check: ["I'm ready for my check."],
   };
   const hint: Record<Mode, string> = {
     learn: "I'll explain step by step and check you've got it.",
@@ -581,6 +678,7 @@ function emptyState() {
     practise: "I'll set an original exam-style question, then mark your answer.",
     mark: "Paste or photograph the question (with marks, e.g. [4]) and your answer, and I'll mark it like an examiner. Tap 📎 to add a photo or file.",
     quiz: "Quick-fire recall questions — answer them all in one go.",
+    check: "A Prove it check: the tutor asks about the answer your parent photographed, and you explain it out loud. No hints until the end.",
   };
   const qs = el("div", { class: "quick-starts" });
   for (const t of starts[state.mode]) {
@@ -655,8 +753,8 @@ function autosize() {
 
 /** Read-aloud and hands-free switches (Explain it mode). */
 function voiceBar() {
-  if (state.mode !== "explain") return null;
-  const bar = el("div", { class: "voice-bar", role: "group", "aria-label": "Explain it options" });
+  if (!voiceMode()) return null;
+  const bar = el("div", { class: "voice-bar", role: "group", "aria-label": "Voice options" });
   // Saying "I don't get it" also works; this button makes asking for help one tap.
   const help = el("button", { type: "button", class: "voice-toggle help-btn", title: "Ask the tutor to teach the idea first" }, "🤔 Help me understand");
   help.addEventListener("click", () => {
@@ -666,7 +764,7 @@ function voiceBar() {
     updateMic();
     send("I don't understand this yet. Can you explain the idea to me first?");
   });
-  bar.append(help);
+  if (state.mode !== "check") bar.append(help); // a check is about what he can show without help
   const toggle = (label: string, on: () => boolean, set: (v: boolean) => void) => {
     const b = el("button", { type: "button", class: "voice-toggle", "aria-pressed": String(on()) }, label);
     b.addEventListener("click", () => {
@@ -886,7 +984,7 @@ async function send(text: string, attachments: Attachment[] = []) {
     setStatus(null);
     if (handsFreeOn() && !state.busy && state.view === "chat") startListening();
   }, 0)) : null;
-  const voiceTurn = state.mode === "explain";
+  const voiceTurn = voiceMode();
   if (voiceTurn) setStatus("Thinking…", "working");
   let started = false;
   if (state.setupOpen && state.messages.length === 0) state.setupOpen = false; // give the chat room on phones
@@ -928,6 +1026,7 @@ async function send(text: string, attachments: Attachment[] = []) {
         difficulty: state.mode === "practise" ? state.difficulty : undefined,
         commandWord: state.mode === "practise" ? state.commandWord : undefined,
         messages: forSending(state.messages),
+        ...(state.mode === "check" && state.checkId ? { checkId: state.checkId } : {}),
       },
       (delta) => {
         reply.content += delta;
@@ -951,6 +1050,12 @@ async function send(text: string, attachments: Attachment[] = []) {
     fillBubble(bubble, reply);
     state.messages.push(reply);
     saveConversation();
+    const checkFinished = state.mode === "check" && parseVerdict(reply.content) !== null;
+    if (checkFinished) {
+      state.pendingCheck = null;
+      state.checkDone = true; // stop hands-free listening: the check is over
+      addNotice("✅ Check finished. The result has been saved for your parent. Tap New when you're ready to carry on.");
+    }
     if (speaker) speaker.finish(reply.content);
     else {
       setStatus(null);
@@ -1211,12 +1316,17 @@ startFocusSync(() => state.token);
 render();
 void checkServerStt();
 void syncNow(); // pick up progress from other devices, and send any arcade marks
+void refreshCheck();
+// A check his parent sets up while the app is open appears within a minute (or on coming back to it).
+setInterval(() => {
+  if (document.visibilityState === "visible" && state.view === "chat" && !state.busy) void refreshCheck();
+}, 60_000);
 // Let go of the microphone when the app goes into the background.
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden") {
     stopVoice();
     closeMic();
-  }
+  } else void refreshCheck();
 });
 startUpdateCheck(
   () => !state.busy && !listener && state.messages.length === 0 && state.attachments.length === 0 && !(textarea?.value ?? "").trim(),

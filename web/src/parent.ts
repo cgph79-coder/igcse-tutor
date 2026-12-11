@@ -9,6 +9,7 @@ import { cleanCareer, coverage, examPasses, followUps, nextRankNeeds, rankOf } f
 import { cleanProgress, emptyProgress, summarize } from "../../shared/progress";
 import { cleanAssignments } from "../../shared/assignments";
 import { assignmentsPanel } from "./assignments-view";
+import { checksPanel } from "./checks-view";
 import { findSyllabus, findTopic } from "../../syllabus/index";
 import { EXAM_DATE } from "./config";
 
@@ -37,6 +38,8 @@ interface SessionsResponse {
   progress?: unknown;
   /** Wolsey Hall marked assignments; missing on older Worker deploys. */
   assignments?: unknown;
+  /** Prove it checks; missing on older Worker deploys. */
+  checks?: unknown;
   usageToday: { requests: number; tokens: number };
   limits: { requests: number; tokens: number };
   retentionDays: number;
@@ -155,6 +158,15 @@ async function showList() {
           showLogin();
         },
       }),
+      el("h2", {}, "Prove it checks"),
+      checksPanel({
+        token: () => token,
+        onAuthLost: () => {
+          setToken(null);
+          showLogin();
+        },
+        openSession: (key) => showSession(key),
+      }, data.checks),
       ...(data.focus ? focusSection(data.focus) : []),
       ...careerSection(data.career),
       feedbackBox,
@@ -377,7 +389,7 @@ async function showSession(key: string) {
     }
     for (const m of log.messages) {
       const body = el("div", {});
-      if (m.role === "assistant") body.innerHTML = renderMarkdown(m.content.replace(/\[\[\s*SCORE:[^\]]*\]\]/gi, ""));
+      if (m.role === "assistant") body.innerHTML = renderMarkdown(m.content.replace(/\[\[\s*(?:SCORE|VERDICT):[^\]]*\]\]/gi, ""));
       else body.textContent = m.content;
       panel.append(el("div", { class: "log-msg" },
         el("div", { class: "who" }, `${m.role === "user" ? "Student" : "Tutor"} · ${fmt(m.at)}` +

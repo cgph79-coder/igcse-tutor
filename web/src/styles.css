@@ -581,3 +581,24 @@ input[type="date"], .wh-text {
 .wh-error:empty { display: none; }
 .wh-review, .wh-card { overflow-wrap: anywhere; }
 .wh-review > *, .wh-row > * { min-width: 0; }
+
+/* ---- Prove it checks ---- */
+.check-banner { display: grid; gap: 6px; margin: 8px 12px 0; border-color: var(--accent); }
+.check-banner p { margin: 0; font-size: 14px; }
+.check-banner button { justify-self: start; padding: 0 18px; min-height: 44px; }
+.checks .send-btn { padding: 0 18px; min-height: 40px; }
+.check-question { white-space: pre-wrap; font-size: 14px; margin: 4px 0; padding: 8px 10px; background: var(--surface-2); border-radius: 8px; overflow-wrap: anywhere; }
+.check-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 14px; font-weight: 600; }
+.checks { display: grid; gap: 10px; }
+.checks .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.check-setup { display: grid; gap: 8px; }
+.check-setup textarea, .check-setup select, .check-confirm input { width: 100%; box-sizing: border-box; font: inherit; }
+.check-confirm input { flex: 1; min-width: 180px; }
+.parent-list .check-card, .parent-list .check-setup { cursor: default; }
+.check-probes { margin: 4px 0; padding-left: 20px; display: grid; gap: 4px; font-size: 14px; }
+.check-probes li .verdict-chip { margin-left: 6px; }
+.verdict-chip { font-size: 12px; padding: 1px 8px; border-radius: 999px; white-space: nowrap; background: var(--surface-2); border: 1px solid var(--border); }
+.verdict-chip.v-secure, .verdict-chip.overall-confirmed { background: var(--accent-soft); color: var(--accent); border-color: transparent; font-weight: 600; }
+.verdict-chip.v-partly, .verdict-chip.overall-partly { background: var(--warn-bg); border-color: transparent; }
+.verdict-chip.v-not-shown, .verdict-chip.overall-not-yet { color: var(--danger); border-color: var(--danger); }
+.checks .ok { color: var(--accent); font-size: 14px; margin: 4px 0; }

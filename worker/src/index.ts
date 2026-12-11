@@ -97,6 +97,7 @@ import {
 import { findSyllabus, findTopic } from "../../syllabus/index";
 import {
   AUDIO_TYPES,
+  audioType,
   baseType,
   cleanForTts,
   MAX_AUDIO_BYTES,
@@ -119,6 +120,8 @@ const TESTER_ID = "tester";
 const STUDENT_TOKEN_TTL = 60 * 60 * 24 * 30; // 30 days
 const PARENT_TOKEN_TTL = 60 * 60 * 12; // 12 hours
 const MODES: Mode[] = ["learn", "practise", "mark", "quiz", "explain"];
+/** The most messages of one conversation the Worker looks at (the app sends no more than this). */
+const MAX_SENT_MESSAGES = 60;
 const DIFFICULTIES: Difficulty[] = ["foundation", "standard", "challenging"];
 
 // ---------- helpers ----------
@@ -202,9 +205,23 @@ async function handleChat(request: Request, env: Env, ctx: ExecutionContext): Pr
   const found = syllabus && findTopic(syllabus, String(body.topicId ?? ""));
   const mode = body.mode as Mode;
   const sessionId = String(body.sessionId ?? "");
-  const rawMessages = sanitizeMessages(body.messages);
-  if (!syllabus || !found || !MODES.includes(mode) || !SESSION_ID.test(sessionId) || !rawMessages) {
-    return json(request, env, { error: "Bad request." }, 400);
+  // Only the recent part of a long conversation is needed (the tutor sees the last few messages anyway).
+  const rawMessages = sanitizeMessages(Array.isArray(body.messages) ? body.messages.slice(-MAX_SENT_MESSAGES) : body.messages);
+  const problem = !syllabus
+    ? "subject"
+    : !found
+      ? "topic"
+      : !MODES.includes(mode)
+        ? "mode"
+        : !SESSION_ID.test(sessionId)
+          ? "session"
+          : !rawMessages
+            ? "messages"
+            : null;
+  if (problem || !syllabus || !found || !rawMessages) {
+    // Say which part was wrong, so a report of the error points straight at the cause (never any content).
+    console.log(`chat bad request: ${problem} mode=${String(body.mode ?? "").slice(0, 12)} count=${Array.isArray(body.messages) ? body.messages.length : "-"}`);
+    return json(request, env, { error: `Bad request (${problem}). Please tap New and try again.` }, 400);
   }
   const tier =
     syllabus.tiers && typeof body.tier === "string" && syllabus.tiers.includes(body.tier)
@@ -646,10 +663,14 @@ async function handleTranscribe(request: Request, env: Env, url: URL): Promise<R
   const used = Number((await env.TUTOR_KV.get(countKey)) ?? 0) || 0;
   if (used >= num(env.DAILY_TRANSCRIBE_LIMIT, 400)) return json(request, env, { error: "limit", message: STT_LIMIT_MESSAGE }, 429);
 
-  const type = baseType(request.headers.get("Content-Type"));
+  const type = audioType(request.headers.get("Content-Type"));
   const syllabus = findSyllabus(url.searchParams.get("code") ?? "");
   const found = syllabus && findTopic(syllabus, url.searchParams.get("topicId") ?? "");
-  if (!AUDIO_TYPES.includes(type) || !syllabus || !found) return json(request, env, { error: "Bad request." }, 400);
+  if (!AUDIO_TYPES.includes(type) || !syllabus || !found) {
+    const problem = !AUDIO_TYPES.includes(type) ? `recording type ${baseType(request.headers.get("Content-Type")).slice(0, 30) || "missing"}` : "topic";
+    console.log(`stt bad request: ${problem}`);
+    return json(request, env, { error: `Couldn't use that recording (${problem}). Please type your answer, and tell a parent.` }, 400);
+  }
   const declared = Number(request.headers.get("Content-Length") ?? 0);
   if (declared > MAX_AUDIO_BYTES) return json(request, env, { error: "That recording was too long. Try a shorter answer." }, 413);
   const audio = await request.arrayBuffer();

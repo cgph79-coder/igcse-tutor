@@ -18,6 +18,24 @@ export function baseType(contentType: string | null): string {
   return (contentType ?? "").split(";")[0].trim().toLowerCase();
 }
 
+/**
+ * The audio type to use for a recording. Some browsers label an audio-only recording as video
+ * ("video/mp4", "video/webm"), or use other names for the same formats.
+ */
+export function audioType(contentType: string | null): string {
+  const t = baseType(contentType);
+  const alias: Record<string, string> = {
+    "video/mp4": "audio/mp4",
+    "video/webm": "audio/webm",
+    "audio/m4a": "audio/x-m4a",
+    "audio/x-wav": "audio/wav",
+    "audio/wave": "audio/wav",
+    "audio/mp3": "audio/mpeg",
+    "video/ogg": "audio/ogg",
+  };
+  return alias[t] ?? t;
+}
+
 function extension(type: string): string {
   return { "audio/webm": "webm", "audio/mp4": "mp4", "audio/ogg": "ogg", "audio/wav": "wav", "audio/mpeg": "mp3", "audio/x-m4a": "m4a", "audio/aac": "m4a" }[type] ?? "webm";
 }

@@ -855,10 +855,13 @@ function composerView() {
 }
 
 /** Only the most recent photos are re-sent; older ones are dropped to keep uploads small. */
+/** The tutor only needs the recent part of a long conversation (a long hands-free session can run to hundreds). */
+const MAX_SENT_MESSAGES = 60;
+
 function forSending(messages: ChatMessage[]): ChatMessage[] {
   let seen = false;
   return messages
-    .slice()
+    .slice(-MAX_SENT_MESSAGES)
     .reverse()
     .map((m) => {
       if (!m.images?.length) return m;

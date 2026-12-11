@@ -69,6 +69,20 @@ describe("worker routes", () => {
     expect(res.status).toBe(401);
   });
 
+  it("accepts a very long conversation (only the recent part is used) and says what's wrong with a bad request", async () => {
+    const env = makeEnv();
+    const token = await login(env);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(sseBody(["ok"]), { status: 200 })));
+    const messages = Array.from({ length: 251 }, (_, i) => ({ role: i % 2 ? "assistant" : "user", content: `turn ${i}` }));
+    const body = JSON.parse(chatBody("x") as string);
+    const ok = await worker.fetch(req("/api/chat", { method: "POST", token, body: JSON.stringify({ ...body, messages }) }), env as never, makeCtx().ctx);
+    expect(ok.status).toBe(200);
+    await ok.text();
+    const bad = await worker.fetch(req("/api/chat", { method: "POST", token, body: JSON.stringify({ ...body, topicId: "nope" }) }), env as never, makeCtx().ctx);
+    expect(bad.status).toBe(400);
+    expect(((await bad.json()) as { error: string }).error).toContain("(topic)");
+  });
+
   it("streams a reply, strips PII before the LLM, logs and counts usage", async () => {
     const env = makeEnv();
     const token = await login(env);

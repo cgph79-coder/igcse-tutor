@@ -168,3 +168,13 @@ describe("AI voice (/api/speak)", () => {
     expect((await speak(env, await login(env), { text: "Hi", voice: "troy" })).status).toBe(501);
   });
 });
+
+describe("recording types (bad request fix)", () => {
+  it("treats video-labelled and other-named recordings as audio", async () => {
+    const { audioType } = await import("../src/transcribe");
+    expect(audioType("video/mp4")).toBe("audio/mp4");
+    expect(audioType("video/webm;codecs=opus")).toBe("audio/webm");
+    expect(audioType("audio/x-wav")).toBe("audio/wav");
+    expect(audioType("audio/webm;codecs=opus")).toBe("audio/webm");
+  });
+});

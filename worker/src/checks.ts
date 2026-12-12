@@ -64,7 +64,8 @@ export async function recordCheckTurn(kv: KVNamespace, user: string, id: string,
 
 // ---------------- reading the photographed answer ----------------
 
-export function buildCheckReadPrompt(s: Syllabus): string {
+/** marking: the tutor's earlier marking of this work, if it was checked in the app first. */
+export function buildCheckReadPrompt(s: Syllabus, marking?: string): string {
   return `You are helping a parent run a short spoken "prove it" check with their son, an IGCSE student, in ${s.subject} (${s.code}). The photos show a question he has answered by hand (there may be a mark scheme or teacher marks too).
 
 Read the photos and reply with JSON only, no other text:
@@ -77,7 +78,13 @@ Read the photos and reply with JSON only, no other text:
 - keyPoints: 3 to 6 points a secure understanding would include.
 
 Never include anyone's name.
+${marking ? `
+The tutor already marked this work in the app. Its marking is below. Aim at least two probes at the points where he lost marks or the marking found a gap, and one at something he got right (to check it wasn't luck or copying).
 
+--- Earlier marking ---
+${marking.replace(/\[\[[^\]]*\]\]/g, "").slice(0, 4000)}
+--- End of marking ---
+` : ""}
 Syllabus topics (id: title):
 ${topicList(s.code)}`;
 }

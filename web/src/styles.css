@@ -602,3 +602,11 @@ input[type="date"], .wh-text {
 .verdict-chip.v-partly, .verdict-chip.overall-partly { background: var(--warn-bg); border-color: transparent; }
 .verdict-chip.v-not-shown, .verdict-chip.overall-not-yet { color: var(--danger); border-color: var(--danger); }
 .checks .ok { color: var(--accent); font-size: 14px; margin: 4px 0; }
+.work-list { display: grid; gap: 8px; }
+.work-row { display: grid; grid-template-columns: 72px 1fr; gap: 10px; align-items: start; padding: 8px 0; border-top: 1px solid var(--border); }
+.work-thumb-link { display: block; width: 72px; height: 96px; border-radius: 8px; overflow: hidden; background: var(--surface-2); border: 1px solid var(--border); }
+.work-thumb { width: 100%; height: 100%; object-fit: cover; display: block; }
+.work-info { display: grid; gap: 4px; min-width: 0; }
+.work-marking summary { cursor: pointer; font-size: 13px; color: var(--accent); }
+.work-marking p { white-space: pre-wrap; font-size: 13px; margin: 4px 0; max-height: 220px; overflow: auto; overflow-wrap: anywhere; }
+.check-or { margin-top: 6px; }

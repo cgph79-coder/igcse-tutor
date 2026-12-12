@@ -144,3 +144,50 @@ describe("Prove it check routes", () => {
     expect(((await (await call(env, "/api/check", { token })).json()) as { check: null }).check).toBeNull();
   });
 });
+
+describe("his checked work, kept for Prove it", () => {
+  it("keeps photos he sends for marking, and a check can be set up from them without new photos", async () => {
+    const env = makeEnv(VISION);
+    const ptoken = await login(env, true);
+    const token = await login(env);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(sseBody(["You lost a mark for not stating the domain.\n[[SCORE: 1/2]]"]), { status: 200 })));
+    const res = await post(env, "/api/chat", token, {
+      sessionId: "mark-session-1", code: "0606", topicId: "functions", mode: "mark",
+      messages: [{ role: "user", content: "Please check my work in the photo.", images: [PHOTO] }],
+    });
+    await res.text();
+    await res.settle();
+
+    const { work } = (await (await call(env, "/api/parent/work", { token: ptoken })).json()) as { work: Array<{ id: string; photos: number; got?: number; marking: string; topicId: string }> };
+    expect(work).toHaveLength(1);
+    expect(work[0]).toMatchObject({ photos: 1, got: 1, topicId: "functions" });
+    expect(work[0].marking).not.toContain("[[SCORE");
+    // He can't see the list; the parent can see the photo.
+    expect((await call(env, "/api/parent/work", { token })).status).toBe(401);
+    const img = await call(env, `/api/parent/work/image?id=${work[0].id}&n=0`, { token: ptoken });
+    expect(img.headers.get("Content-Type")).toBe("image/jpeg");
+
+    const fetchMock = vi.fn(async () => new Response(sseBody([JSON.stringify(BRIEF)]), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const read = await post(env, "/api/parent/check/read", ptoken, { workId: work[0].id });
+    expect(read.status).toBe(200);
+    const sent = JSON.parse(String((fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].body));
+    expect(sent.messages[0].content).toContain("not stating the domain");
+    expect(sent.messages[1].content[1].image_url.url).toBe(PHOTO);
+
+    const after = (await (await post(env, "/api/parent/work/delete", ptoken, { id: work[0].id })).json()) as { work: unknown[] };
+    expect(after.work).toHaveLength(0);
+    expect((await call(env, `/api/parent/work/image?id=${work[0].id}&n=0`, { token: ptoken })).status).toBe(404);
+    expect((await post(env, "/api/parent/check/read", ptoken, { workId: work[0].id })).status).toBe(404);
+  });
+
+  it("doesn't keep anything when no photos are sent", async () => {
+    const env = makeEnv();
+    const token = await login(env);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(sseBody(["Hi"]), { status: 200 })));
+    const res = await post(env, "/api/chat", token, { sessionId: "learn-session-1", code: "0606", topicId: "functions", mode: "learn", messages: [{ role: "user", content: "hi" }] });
+    await res.text();
+    await res.settle();
+    expect(await env.TUTOR_KV.get("work:student")).toBeNull();
+  });
+});

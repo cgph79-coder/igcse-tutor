@@ -95,8 +95,21 @@ export function checksPanel(api: ChecksApi, initial?: unknown): HTMLElement {
       const s = findSyllabus(subject.value)!;
       editBrief({ code: s.code, topicId: s.sections[0].topics[0].id, question: "", answer: "", probes: [], keyPoints: [] });
     });
+    const fromWork = async (w: WorkRecord, button: HTMLButtonElement) => {
+      button.disabled = true;
+      status.textContent = "Reading his work… (this can take up to a minute)";
+      try {
+        const { brief } = await post<{ brief: CheckBrief }>(api, "/api/parent/check/read", { workId: w.id });
+        editBrief(brief);
+      } catch (ex) {
+        status.textContent = ex instanceof Error ? ex.message : "Couldn't read that work.";
+        button.disabled = false;
+      }
+    };
     form.replaceChildren(
       el("strong", {}, "Set up a check"),
+      recentWork(api, fromWork),
+      el("strong", { class: "check-or" }, "Or use new photos"),
       el("label", { class: "field" }, "Subject", subject),
       el("label", { class: "field" }, `Photos of the question and his answer (up to ${MAX_IMAGES})`, file),
       el("div", { class: "row" }, readBtn, typeBtn),
@@ -158,6 +171,89 @@ export function checksPanel(api: ChecksApi, initial?: unknown): HTMLElement {
   };
 
   startForm();
+  return box;
+}
+
+export interface WorkRecord {
+  id: string;
+  at: string;
+  code: string;
+  topicId: string;
+  mode: string;
+  photos: number;
+  note: string;
+  marking: string;
+  got?: number;
+  max?: number;
+}
+
+/** An image the Worker only gives with the parent's login, as a local URL for an <img>. */
+async function imageUrl(api: ChecksApi, id: string, n: number): Promise<string | null> {
+  const res = await fetch(`${WORKER_URL}/api/parent/work/image?id=${encodeURIComponent(id)}&n=${n}`, {
+    headers: { Authorization: `Bearer ${api.token() ?? ""}` },
+  });
+  return res.ok ? URL.createObjectURL(await res.blob()) : null;
+}
+
+/** Work he has sent to the tutor with photos in the last 30 days: pick one to check instead of photographing it again. */
+function recentWork(api: ChecksApi, pick: (w: WorkRecord, button: HTMLButtonElement) => void): HTMLElement {
+  const box = el("div", { class: "work-list" }, el("p", { class: "meta" }, "Loading his recent work…"));
+  const show = (work: WorkRecord[], all = false) => {
+    const newest = work.slice().reverse();
+    box.replaceChildren(
+      el("p", { class: "meta" }, newest.length
+        ? "His work from the last 30 days that he sent to the tutor with photos (e.g. to check before submitting). Pick one, or use new photos below."
+        : "Work he sends to the tutor with photos (e.g. to check before submitting) will appear here for 30 days, so you can pick it without photographing it again."),
+    );
+    for (const w of all ? newest : newest.slice(0, 6)) {
+      const s = findSyllabus(w.code);
+      const topic = s ? findTopic(s, w.topicId)?.topic.title ?? "" : "";
+      const thumb = el("img", { class: "work-thumb", alt: "His work", loading: "lazy" }) as HTMLImageElement;
+      const open = el("a", { class: "work-thumb-link", target: "_blank", rel: "noopener", title: "Open the photo" }, thumb);
+      void imageUrl(api, w.id, 0).then((url) => {
+        if (url) {
+          thumb.src = url;
+          open.setAttribute("href", url);
+        } else open.replaceChildren(el("span", { class: "meta" }, "Photo gone"));
+      });
+      const use = el("button", { type: "button", class: "send-btn" }, "Prove it from this") as HTMLButtonElement;
+      use.addEventListener("click", () => pick(w, use));
+      const del = el("button", { type: "button", class: "icon-btn" }, "Delete") as HTMLButtonElement;
+      del.addEventListener("click", async () => {
+        if (!confirm("Delete this work and its photos now?")) return;
+        del.disabled = true;
+        try {
+          show((await post<{ work: WorkRecord[] }>(api, "/api/parent/work/delete", { id: w.id })).work, all);
+        } catch (ex) {
+          del.disabled = false;
+          alert(ex instanceof Error ? ex.message : "Couldn't delete.");
+        }
+      });
+      const details = el("details", { class: "work-marking" }, el("summary", {}, "Tutor's marking"), el("p", {}, w.marking));
+      box.append(el("div", { class: "work-row" },
+        open,
+        el("div", { class: "work-info" },
+          el("strong", {}, `${s?.subject ?? w.code}: ${topic}`),
+          el("span", { class: "meta" }, `${fmt(w.at)} · ${w.photos} photo${w.photos === 1 ? "" : "s"}${w.max ? ` · ${w.got}/${w.max}` : ""}`),
+          details,
+          el("div", { class: "row" }, use, del),
+        ),
+      ));
+    }
+    if (!all && newest.length > 6) {
+      const more = el("button", { type: "button", class: "icon-btn" }, `Show all ${newest.length}`);
+      more.addEventListener("click", () => show(work, true));
+      box.append(more);
+    }
+  };
+  fetch(`${WORKER_URL}/api/parent/work`, { headers: { Authorization: `Bearer ${api.token() ?? ""}` } })
+    .then(async (r) => {
+      if (r.status === 401) return api.onAuthLost();
+      // An older Worker without this feature: just leave the list out.
+      if (!r.ok) return void box.replaceChildren();
+      show(((await r.json()) as { work: WorkRecord[] }).work ?? []);
+    })
+    .catch(() => box.replaceChildren());
   return box;
 }
 

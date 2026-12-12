@@ -22,11 +22,17 @@
  *   POST /api/assignments/save      form: assignment (JSON), pdf (file) → { assignment, assignments } (PDF kept as evidence)
  *   GET  /api/assignments/pdf?id=…  → the stored PDF
  *   POST /api/assignments/delete    { id } → { assignments }
+ *   GET  /api/check                 → { check } a "Prove it" check his parent has set up and he hasn't finished (or null)
  *   GET  /api/usage                 today's usage for the student
  *   POST /api/parent/login          { password }  → { token }   (parent)
  *   GET  /api/parent/sessions       list session logs
  *   GET  /api/parent/session?key=…  one session log
  *   …/api/parent/assignments…       the same five assignment routes, for the parent (acting for the student)
+ *   GET  /api/parent/checks         → { checks } "Prove it" checks, newest last
+ *   POST /api/parent/check/read     { code, images } → { brief } (question, his answer and probing questions, read from photos)
+ *   POST /api/parent/check/create   { brief } → { checks } (ready for him to start in Explain it's voice set-up)
+ *   POST /api/parent/check/cancel   { id } → { checks }
+ *   POST /api/parent/check/confirm  { id, note? } → { checks } (the parent was there and agrees)
  *   GET  /api/parent/feedback       in-app feedback, newest first
  *   POST /api/parent/feedback/done  { id } → remove one feedback item (once it's in the log)
  *   GET  /api/health
@@ -65,6 +71,8 @@ import {
   saveAssignment,
 } from "./assignments";
 import { cleanAssignment, feedbackForTopic, latestOverall } from "../../shared/assignments";
+import { activeCheck, buildCheckReadPrompt, createCheck, listChecks, MAX_CHECK_IMAGES, parseCheckBrief, recordCheckTurn, updateCheck } from "./checks";
+import { cleanBrief, summaryOf, type CheckRecord } from "../../shared/checks";
 import {
   buildExamPrompt,
   buildMarkPrompt,
@@ -119,7 +127,7 @@ const STUDENT_ID = "student"; // single user for now; becomes a real user id wit
 const TESTER_ID = "tester";
 const STUDENT_TOKEN_TTL = 60 * 60 * 24 * 30; // 30 days
 const PARENT_TOKEN_TTL = 60 * 60 * 12; // 12 hours
-const MODES: Mode[] = ["learn", "practise", "mark", "quiz", "explain"];
+const MODES: Mode[] = ["learn", "practise", "mark", "quiz", "explain", "check"];
 /** The most messages of one conversation the Worker looks at (the app sends no more than this). */
 const MAX_SENT_MESSAGES = 60;
 const DIFFICULTIES: Difficulty[] = ["foundation", "standard", "challenging"];
@@ -223,6 +231,14 @@ async function handleChat(request: Request, env: Env, ctx: ExecutionContext): Pr
     console.log(`chat bad request: ${problem} mode=${String(body.mode ?? "").slice(0, 12)} count=${Array.isArray(body.messages) ? body.messages.length : "-"}`);
     return json(request, env, { error: `Bad request (${problem}). Please tap New and try again.` }, 400);
   }
+  // A "Prove it" check: only one his parent set up, still open, for this subject and topic.
+  let check: CheckRecord | null = null;
+  if (mode === "check") {
+    check = await activeCheck(env.TUTOR_KV, user.sub, String(body.checkId ?? ""));
+    if (!check || check.brief.code !== syllabus.code || check.brief.topicId !== found.topic.id) {
+      return json(request, env, { error: "That check has finished or been cancelled. Tap New to carry on." }, 400);
+    }
+  }
   const tier =
     syllabus.tiers && typeof body.tier === "string" && syllabus.tiers.includes(body.tier)
       ? body.tier
@@ -305,10 +321,12 @@ async function handleChat(request: Request, env: Env, ctx: ExecutionContext): Pr
   }
 
   // His Wolsey Hall tutor's feedback on this topic, so the tutor can check he's acted on it.
-  const assignments = await listAssignments(env.TUTOR_KV, user.sub).catch(() => []);
+  // (Not during a check: that's about his own answer, not past feedback.)
+  const assignments = check ? [] : await listAssignments(env.TUTOR_KV, user.sub).catch(() => []);
   const teacherFeedback = feedbackForTopic(assignments, syllabus.code, found.topic.id);
   const overall = latestOverall(assignments, syllabus.code);
   const system = buildSystemPrompt({
+    ...(check ? { check: check.brief } : {}),
     teacherFeedback,
     teacherOverall: overall ? `${overall.title}: ${overall.text.slice(0, 600)}` : undefined,
     syllabus,
@@ -326,7 +344,7 @@ async function handleChat(request: Request, env: Env, ctx: ExecutionContext): Pr
   let upstream: Response;
   try {
     // Marking (especially several photographed pages) needs more room than a teaching reply.
-    const maxTokens = usesPhotos ? num(env.MAX_TOKENS_PHOTOS, 2000) : num(env.MAX_TOKENS, 800) + (mode === "mark" ? 400 : 0);
+    const maxTokens = usesPhotos ? num(env.MAX_TOKENS_PHOTOS, 2000) : num(env.MAX_TOKENS, 800) + (mode === "mark" || mode === "check" ? 400 : 0);
     upstream = await callLlm(target, llmMessages, maxTokens);
   } catch {
     return json(request, env, { error: "The tutor service couldn't be reached. Please try again in a moment." }, 502);
@@ -381,6 +399,11 @@ async function handleChat(request: Request, env: Env, ctx: ExecutionContext): Pr
         flags,
         retention,
       );
+      if (check && text.trim()) {
+        const m = /\[\[\s*SCORE:\s*(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)\s*\]\]/i.exec(text);
+        const score = m && Number(m[2]) > 0 && Number(m[1]) <= Number(m[2]) ? { got: Number(m[1]), max: Number(m[2]) } : undefined;
+        await recordCheckTurn(env.TUTOR_KV, user.sub, check.id, sessionId, text, score);
+      }
     })(),
   );
 
@@ -881,15 +904,90 @@ async function handleAssignments(request: Request, env: Env, url: URL, role: Rol
   return json(request, env, { error: "Not found." }, 404);
 }
 
+// ---------- "Prove it" checks ----------
+
+async function handleStudentCheck(request: Request, env: Env): Promise<Response> {
+  const user = await requireRole(request, env, "student");
+  if (!user) return json(request, env, { error: "Please log in again." }, 401);
+  const open = (await listChecks(env.TUTOR_KV, user.sub)).reverse().find((c) => c.status === "ready" || c.status === "started");
+  return json(request, env, { check: open ? summaryOf(open) : null });
+}
+
+const CHECK_IMAGE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/;
+
+async function handleParentCheck(request: Request, env: Env, action: string): Promise<Response> {
+  if (!(await requireRole(request, env, "parent"))) return json(request, env, { error: "Please log in." }, 401);
+  const kv = env.TUTOR_KV;
+  if (action === "list" && request.method === "GET") return json(request, env, { checks: await listChecks(kv, STUDENT_ID) });
+  if (request.method !== "POST") return json(request, env, { error: "Not found." }, 404);
+  const body = await readJson(request);
+  if (!body) return json(request, env, { error: "Bad request." }, 400);
+  const blocked = parseBlockedTerms(env.BLOCKED_TERMS);
+  const clean = (t: string) => stripPii(t, blocked).text;
+
+  if (action === "read") {
+    const target = visionTarget(env);
+    if (!target) return json(request, env, { error: "Reading photos needs photo checking switched on (the LLM_VISION_API_KEY secret)." }, 501);
+    const syllabus = findSyllabus(String(body.code ?? ""));
+    const images = Array.isArray(body.images) ? body.images : [];
+    const ok = images.length > 0 && images.length <= MAX_CHECK_IMAGES &&
+      images.every((i) => typeof i === "string" && i.length <= 2_000_000 && CHECK_IMAGE.test(i));
+    if (!syllabus || !ok) return json(request, env, { error: "Please add 1 to 4 photos of the question and his answer." }, 400);
+    const countKey = `checkread:${ukDay()}`;
+    const used = Number((await kv.get(countKey)) ?? 0) || 0;
+    if (used >= num(env.DAILY_CHECK_READS, 20)) return json(request, env, { error: "That's the most checks that can be set up today. Please try tomorrow." }, 429);
+    await kv.put(countKey, String(used + 1), { expirationTtl: 60 * 60 * 48 });
+    const started = Date.now();
+    let upstream: Response;
+    try {
+      upstream = await callLlm(target, [
+        { role: "system", content: buildCheckReadPrompt(syllabus) },
+        { role: "user", content: [{ type: "text", text: "Here are the photos." }, ...(images as string[]).map((url) => ({ type: "image_url" as const, image_url: { url } }))] },
+      ], num(env.MAX_TOKENS_CHECK_READ, 2500));
+    } catch {
+      return json(request, env, { error: "The reading service couldn't be reached. Please try again in a moment." }, 502);
+    }
+    if (!upstream.ok || !upstream.body) {
+      console.log(`LLM check read error model=${target.model} ${await describeError(upstream)}`);
+      return json(request, env, { error: "Couldn't read the photos right now. Please try again in a moment." }, 502);
+    }
+    const result = await readOpenAiStream(upstream.body, () => {});
+    const brief = parseCheckBrief(syllabus.code, result.text);
+    console.log(`check read model=${target.model} images=${images.length} prompt=${result.promptTokens ?? "?"} ok=${Boolean(brief)} ms=${Date.now() - started}`);
+    if (!brief) return json(request, env, { error: "Couldn't make out the question and answer. Try a clearer, closer photo." }, 502);
+    return json(request, env, {
+      brief: { ...brief, question: clean(brief.question), answer: clean(brief.answer), probes: brief.probes.map(clean), keyPoints: brief.keyPoints.map(clean) },
+    });
+  }
+  if (action === "create") {
+    const brief = cleanBrief(body.brief);
+    if (!brief) return json(request, env, { error: "Please check the subject, topic, question and at least two probing questions." }, 400);
+    return json(request, env, { checks: await createCheck(kv, STUDENT_ID, brief) });
+  }
+  const id = String(body.id ?? "");
+  if (action === "cancel") {
+    const checks = await updateCheck(kv, STUDENT_ID, id, (c) => (c.status === "done" ? null : { ...c, status: "cancelled" }));
+    return checks ? json(request, env, { checks }) : json(request, env, { error: "Not found." }, 404);
+  }
+  if (action === "confirm") {
+    const note = clean(String(body.note ?? "")).slice(0, 2000);
+    const checks = await updateCheck(kv, STUDENT_ID, id, (c) =>
+      c.status === "done" ? { ...c, confirmedAt: new Date().toISOString(), ...(note ? { note } : {}) } : null);
+    return checks ? json(request, env, { checks }) : json(request, env, { error: "That check isn't finished yet." }, 400);
+  }
+  return json(request, env, { error: "Not found." }, 404);
+}
+
 async function handleParentSessions(request: Request, env: Env): Promise<Response> {
   if (!(await requireRole(request, env, "parent"))) return json(request, env, { error: "Please log in." }, 401);
-  const [sessions, usage, focus, career, progress, assignments] = await Promise.all([
+  const [sessions, usage, focus, career, progress, assignments, checks] = await Promise.all([
     listLogs(env.TUTOR_KV),
     getUsage(env.TUTOR_KV, STUDENT_ID),
     getFocusDays(env.TUTOR_KV, STUDENT_ID, 14),
     getCareer(env.TUTOR_KV, STUDENT_ID),
     getProgress(env.TUTOR_KV, STUDENT_ID),
     listAssignments(env.TUTOR_KV, STUDENT_ID),
+    listChecks(env.TUTOR_KV, STUDENT_ID),
   ]);
   return json(request, env, {
     sessions,
@@ -897,6 +995,7 @@ async function handleParentSessions(request: Request, env: Env): Promise<Respons
     career,
     progress,
     assignments,
+    checks,
     usageToday: usage,
     limits: { requests: num(env.DAILY_REQUEST_LIMIT, 150), tokens: num(env.DAILY_TOKEN_LIMIT, 400000) },
     retentionDays: num(env.LOG_RETENTION_DAYS, 90),
@@ -929,6 +1028,9 @@ export default {
     try {
       const wh = /^\/api\/(parent\/)?assignments(?:\/(read|save|pdf|delete))?$/.exec(url.pathname);
       if (wh) return await handleAssignments(request, env, url, wh[1] ? "parent" : "student", wh[2] ?? "list");
+      const pc = /^\/api\/parent\/(?:checks|check\/(read|create|cancel|confirm))$/.exec(url.pathname);
+      if (pc) return await handleParentCheck(request, env, pc[1] ?? "list");
+      if (request.method === "GET" && url.pathname === "/api/check") return await handleStudentCheck(request, env);
       switch (`${request.method} ${url.pathname}`) {
         case "GET /api/health":
           return json(request, env, { ok: true });

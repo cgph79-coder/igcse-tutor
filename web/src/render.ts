@@ -41,7 +41,7 @@ export function renderMarkdown(src: string, inline = false): string {
 export function extractScore(text: string): { text: string; score?: { got: number; max: number } } {
   const re = /\[\[\s*SCORE:\s*(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)\s*\]\]/i;
   const m = text.match(re);
-  const clean = text.replace(/\n?\[\[\s*SCORE:[^\]]*\]\]\s*/gi, "").trimEnd();
+  const clean = text.replace(/\n?\[\[\s*(?:SCORE|VERDICT):[^\]]*\]\]\s*/gi, "").trimEnd();
   if (!m) return { text: clean };
   const got = Number(m[1]);
   const max = Number(m[2]);

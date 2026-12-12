@@ -235,7 +235,7 @@ export function summarize(
     const spokenThisWeek = Object.values(progress.topics)
       .filter((t) => t.code === s.code)
       .flatMap((t) => t.scores)
-      .filter((r) => r.mode === "explain" && r.spoken && new Date(r.at).getTime() >= monday).length;
+      .filter((r) => (r.mode === "explain" || r.mode === "check") && r.spoken && new Date(r.at).getTime() >= monday).length;
 
     // "Do this next": at most three, most useful first.
     const next: Suggestion[] = [];

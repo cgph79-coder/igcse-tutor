@@ -29,7 +29,10 @@
  *   GET  /api/parent/session?key=…  one session log
  *   …/api/parent/assignments…       the same five assignment routes, for the parent (acting for the student)
  *   GET  /api/parent/checks         → { checks } "Prove it" checks, newest last
- *   POST /api/parent/check/read     { code, images } → { brief } (question, his answer and probing questions, read from photos)
+ *   POST /api/parent/check/read     { code, images } or { workId } → { brief } (question, his answer and probing questions, read from photos)
+ *   GET  /api/parent/work           → { work } (his work sent to the tutor with photos, kept 30 days)
+ *   GET  /api/parent/work/image?id&n → one of those photos
+ *   POST /api/parent/work/delete    { id } → { work }
  *   POST /api/parent/check/create   { brief } → { checks } (ready for him to start in Explain it's voice set-up)
  *   POST /api/parent/check/cancel   { id } → { checks }
  *   POST /api/parent/check/confirm  { id, note? } → { checks } (the parent was there and agrees)
@@ -73,6 +76,7 @@ import {
 import { cleanAssignment, feedbackForTopic, latestOverall } from "../../shared/assignments";
 import { activeCheck, buildCheckReadPrompt, createCheck, listChecks, MAX_CHECK_IMAGES, parseCheckBrief, recordCheckTurn, updateCheck } from "./checks";
 import { cleanBrief, summaryOf, type CheckRecord } from "../../shared/checks";
+import { deleteWork, getWork, getWorkImage, listWork, saveWork } from "./work";
 import {
   buildExamPrompt,
   buildMarkPrompt,
@@ -399,6 +403,15 @@ async function handleChat(request: Request, env: Env, ctx: ExecutionContext): Pr
         flags,
         retention,
       );
+      // Photos of his work are kept for 30 days so his parent can use one for a Prove it check.
+      if (photoCount && !check && text.trim() && latest.images) {
+        const m = /\[\[\s*SCORE:\s*(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)\s*\]\]/i.exec(text);
+        await saveWork(env.TUTOR_KV, user.sub, {
+          at: now.toISOString(), code: syllabus.code, topicId: found.topic.id, mode, sessionId,
+          note: latest.content, marking: text.replace(/\n?\[\[[^\]]*\]\]/g, "").trim(),
+          ...(m && Number(m[2]) > 0 && Number(m[1]) <= Number(m[2]) ? { got: Number(m[1]), max: Number(m[2]) } : {}),
+        }, latest.images).catch(() => console.log("work save failed"));
+      }
       if (check && text.trim()) {
         const m = /\[\[\s*SCORE:\s*(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)\s*\]\]/i.exec(text);
         const score = m && Number(m[2]) > 0 && Number(m[1]) <= Number(m[2]) ? { got: Number(m[1]), max: Number(m[2]) } : undefined;
@@ -913,6 +926,28 @@ async function handleStudentCheck(request: Request, env: Env): Promise<Response>
   return json(request, env, { check: open ? summaryOf(open) : null });
 }
 
+/** His checked work (photos kept for 30 days): list, one photo, or delete. Parent only. */
+async function handleParentWork(request: Request, env: Env, url: URL, action: string): Promise<Response> {
+  if (!(await requireRole(request, env, "parent"))) return json(request, env, { error: "Please log in." }, 401);
+  const kv = env.TUTOR_KV;
+  if (action === "list" && request.method === "GET") return json(request, env, { work: await listWork(kv, STUDENT_ID) });
+  if (action === "image" && request.method === "GET") {
+    const img = await getWorkImage(kv, STUDENT_ID, url.searchParams.get("id") ?? "", Number(url.searchParams.get("n") ?? 0));
+    const m = img && /^data:(image\/(?:jpeg|png|webp));base64,(.+)$/.exec(img);
+    if (!m) return json(request, env, { error: "Not found." }, 404);
+    const bin = atob(m[2]);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new Response(bytes, { headers: { "Content-Type": m[1], "Cache-Control": "no-store", ...corsHeaders(request, env) } });
+  }
+  if (action === "delete" && request.method === "POST") {
+    const body = await readJson(request);
+    const work = await deleteWork(kv, STUDENT_ID, String(body?.id ?? ""));
+    return work ? json(request, env, { work }) : json(request, env, { error: "Not found." }, 404);
+  }
+  return json(request, env, { error: "Not found." }, 404);
+}
+
 const CHECK_IMAGE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/;
 
 async function handleParentCheck(request: Request, env: Env, action: string): Promise<Response> {
@@ -928,8 +963,11 @@ async function handleParentCheck(request: Request, env: Env, action: string): Pr
   if (action === "read") {
     const target = visionTarget(env);
     if (!target) return json(request, env, { error: "Reading photos needs photo checking switched on (the LLM_VISION_API_KEY secret)." }, 501);
-    const syllabus = findSyllabus(String(body.code ?? ""));
-    const images = Array.isArray(body.images) ? body.images : [];
+    // Either new photos, or work he already sent to the tutor (kept for 30 days), with its marking.
+    const saved = typeof body.workId === "string" ? await getWork(kv, STUDENT_ID, body.workId) : null;
+    if (typeof body.workId === "string" && !saved?.images.length) return json(request, env, { error: "That work's photos are no longer kept. Please add photos instead." }, 404);
+    const syllabus = findSyllabus(saved ? saved.work.code : String(body.code ?? ""));
+    const images = saved ? saved.images.slice(0, MAX_CHECK_IMAGES) : Array.isArray(body.images) ? body.images : [];
     const ok = images.length > 0 && images.length <= MAX_CHECK_IMAGES &&
       images.every((i) => typeof i === "string" && i.length <= 2_000_000 && CHECK_IMAGE.test(i));
     if (!syllabus || !ok) return json(request, env, { error: "Please add 1 to 4 photos of the question and his answer." }, 400);
@@ -941,7 +979,7 @@ async function handleParentCheck(request: Request, env: Env, action: string): Pr
     let upstream: Response;
     try {
       upstream = await callLlm(target, [
-        { role: "system", content: buildCheckReadPrompt(syllabus) },
+        { role: "system", content: buildCheckReadPrompt(syllabus, saved?.work.marking) },
         { role: "user", content: [{ type: "text", text: "Here are the photos." }, ...(images as string[]).map((url) => ({ type: "image_url" as const, image_url: { url } }))] },
       ], num(env.MAX_TOKENS_CHECK_READ, 2500));
     } catch {
@@ -1028,6 +1066,8 @@ export default {
     try {
       const wh = /^\/api\/(parent\/)?assignments(?:\/(read|save|pdf|delete))?$/.exec(url.pathname);
       if (wh) return await handleAssignments(request, env, url, wh[1] ? "parent" : "student", wh[2] ?? "list");
+      const pw = /^\/api\/parent\/work(?:\/(image|delete))?$/.exec(url.pathname);
+      if (pw) return await handleParentWork(request, env, url, pw[1] ?? "list");
       const pc = /^\/api\/parent\/(?:checks|check\/(read|create|cancel|confirm))$/.exec(url.pathname);
       if (pc) return await handleParentCheck(request, env, pc[1] ?? "list");
       if (request.method === "GET" && url.pathname === "/api/check") return await handleStudentCheck(request, env);

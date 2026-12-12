@@ -872,7 +872,7 @@ function renderTray() {
       remove,
     ));
   });
-  trayEl.append(items, el("div", { class: "tray-hint" }, "Crop out your name and school before sending. Photos aren't saved."));
+  trayEl.append(items, el("div", { class: "tray-hint" }, "Crop out your name and school before sending. Photos are kept for 30 days so your parent can pick one for a Prove it check, then deleted."));
 }
 
 function composerView() {

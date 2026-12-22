@@ -15,11 +15,31 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: https://cgph79-coder.github.io/igcse-tutor/
     steps:
       - uses: actions/checkout@v4
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site
-      - id: deployment
+      # GitHub can take up to a minute to list the upload, and deploy-pages only looks once, so wait and try again.
+      - run: sleep 10
+      - id: try1
+        uses: actions/deploy-pages@v4
+        continue-on-error: true
+      - if: steps.try1.outcome == 'failure'
+        run: sleep 15
+      - id: try2
+        if: steps.try1.outcome == 'failure'
+        uses: actions/deploy-pages@v4
+        continue-on-error: true
+      - if: steps.try2.outcome == 'failure'
+        run: sleep 30
+      - id: try3
+        if: steps.try2.outcome == 'failure'
+        uses: actions/deploy-pages@v4
+        continue-on-error: true
+      - if: steps.try3.outcome == 'failure'
+        run: sleep 45
+      - id: try4
+        if: steps.try3.outcome == 'failure'
         uses: actions/deploy-pages@v4
